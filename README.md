@@ -2,7 +2,7 @@
 
 面向 VS Code 的 MySQL、Apache Doris 与 Spark Thrift SQL 工作台。文件中的 SQL 直接执行，结果、执行计划和执行错误进入同一个输出面板；复制只分“原始内容”和“带上下文”，导出只负责完整产物。
 
-当前发布版本：`1.0.0`。
+当前发布版本：`1.0.1`。
 
 ## 核心能力
 
@@ -52,7 +52,7 @@ VS Code 最低版本：`1.90.0`。
 pnpm install --frozen-lockfile
 pnpm test
 pnpm run package
-code --install-extension .\doris-sqltools-lite-1.0.0.vsix --force
+code --install-extension .\doris-sqltools-lite-1.0.1.vsix --force
 ```
 
 安装后执行 `Developer: Reload Window`。用以下命令核对版本：
@@ -92,6 +92,7 @@ GROUP BY dt;
 - `Ctrl+Alt+Enter` 获取当前语句的执行计划。
 - 结果、计划和错误进入同一个输出面板的“结果 / 计划 / 错误”三个 Tab；错误 Tab 只在执行失败时出现，取计划不覆盖结果，失败也不覆盖已有结果或计划。
 - 面板只有两个动作：**复制**、**导出**。筛选和三态排序只改变当前表格，不影响复制和导出的顺序。
+- 输出面板锁定在 Webview 视口内；页头、Tab 和操作栏保持可见，结果表横向滚动条固定在当前结果区底部。
 - 有结果集的语句显示面板；真实无结果集的写入只显示完成通知；执行失败自动打开错误 Tab，通知只提示完整错误已写入输出面板。
 - 面板保留 `maxResultRows` 行；完整导出写出全部结果。
 

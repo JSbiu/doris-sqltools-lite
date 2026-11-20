@@ -610,31 +610,46 @@ ${outputTabs.map((tab) => `  <button class="output-tab" type="button" role="tab"
 </div>` : '';
 
     this.panel.webview.html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="output-page">
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${scriptNonce}';" />
   <style>
     ${WEBVIEW_BASE_CSS}
+    html.output-page, html.output-page body { height: 100%; min-height: 0; }
+    html.output-page body { display: flex; overflow: hidden; }
+    html.output-page .page-shell { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+    html.output-page .page-header,
+    html.output-page .output-tabs,
+    html.output-page .output-toolbar,
+    html.output-page .action-status { flex: 0 0 auto; }
+    html.output-page .action-status { margin-bottom: 12px; }
     .output-tabs { display: flex; gap: 4px; margin: 0 0 12px; border-bottom: 1px solid var(--ui-line-soft); }
     .output-tab { padding: 7px 14px; color: var(--vscode-descriptionForeground); background: transparent; border: 0; border-bottom: 2px solid transparent; }
     .output-tab[aria-selected="true"] { color: var(--vscode-foreground); border-bottom-color: var(--vscode-focusBorder); }
     .output-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; padding: 10px 12px; background: var(--ui-surface); border: 1px solid var(--ui-line-soft); border-radius: var(--ui-radius); }
     .output-toolbar .section-note { margin-left: auto; }
     .output-pane[hidden] { display: none; }
+    .output-pane:not([hidden]) { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+    .output-pane[data-tab="plan"] .plan-meta { flex: 0 0 auto; }
+    .output-pane[data-tab="plan"] > .section,
+    .output-pane[data-tab="error"] > .section { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; margin-bottom: 0; }
+    .output-pane[data-tab="plan"] .section-header,
+    .output-pane[data-tab="error"] .section-header { flex: 0 0 auto; }
     .plan-meta { margin-bottom: 10px; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); font-size: 11.5px; word-break: break-all; }
-    .plan-code { max-height: calc(100vh - 330px); min-height: 220px; white-space: pre; }
-    .error-intro { margin-bottom: 12px; }
-    .error-code { max-height: calc(100vh - 350px); min-height: 180px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+    .plan-code { flex: 1 1 auto; min-height: 0; max-height: none; white-space: pre; }
+    .error-intro { flex: 0 0 auto; margin-bottom: 12px; }
+    .error-code { flex: 1 1 auto; min-height: 0; max-height: none; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
     .result-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin-bottom: 12px; padding: 10px 12px; background: var(--ui-surface); border: 1px solid var(--ui-line-soft); border-radius: var(--ui-radius); }
+    .result-toolbar, .result-notices, .table-meta { flex: 0 0 auto; }
     .filter-wrap { position: relative; flex: 1 1 220px; max-width: 440px; }
     .filter-wrap input { padding-left: 30px; }
     .filter-icon { position: absolute; left: 9px; top: 50%; color: var(--vscode-descriptionForeground); transform: translateY(-50%); pointer-events: none; }
     .result-notices { display: grid; gap: 8px; margin-bottom: 12px; }
-    .table-section { border: 1px solid var(--ui-line-soft); border-radius: var(--ui-radius); overflow: hidden; background: var(--ui-surface-strong); }
+    .table-section { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; border: 1px solid var(--ui-line-soft); border-radius: var(--ui-radius); overflow: hidden; background: var(--ui-surface-strong); }
     .table-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 12px; padding: 9px 12px; color: var(--vscode-descriptionForeground); border-bottom: 1px solid var(--ui-line-soft); font-size: 11.5px; }
     .sort-status { color: var(--vscode-foreground); font-weight: 600; }
-    .table-wrap { overflow: auto; max-height: calc(100vh - 290px); }
+    .table-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; }
     table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; white-space: nowrap; font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); }
     th, td { border-bottom: 1px solid var(--ui-line-soft); border-right: 1px solid var(--ui-line-soft); padding: 7px 10px; text-align: left; vertical-align: top; }
     th { position: sticky; top: 0; z-index: 2; color: var(--vscode-foreground); background: var(--vscode-editorGroupHeader-tabsBackground); font-family: var(--vscode-font-family); font-weight: 650; }

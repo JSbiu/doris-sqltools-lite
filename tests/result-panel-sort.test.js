@@ -596,6 +596,19 @@ test('shows the loaded-row scope and resets sort and filter on a re-render', () 
   assert.equal(fresh.visibleCount(), '3');
 });
 
+test('pins the active output pane and table scrollbars inside the Webview viewport', () => {
+  const { html } = renderPanel(resultOf(Array.from({ length: 40 }, (_, index) => `row-${index}`)));
+  assert.match(html, /<html lang="zh-CN" class="output-page">/);
+  assert.match(html, /html\.output-page body \{[^}]*display: flex;[^}]*overflow: hidden;/s);
+  assert.match(html, /html\.output-page \.page-shell \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*min-height: 0;/s);
+  assert.match(html, /\.output-pane:not\(\[hidden\]\) \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;/s);
+  assert.match(html, /\.table-section \{[^}]*display: flex;[^}]*flex: 1 1 auto;[^}]*min-height: 0;/s);
+  assert.match(html, /\.table-wrap \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overflow: auto;/s);
+  assert.match(html, /\.plan-code \{[^}]*flex: 1 1 auto;[^}]*max-height: none;/s);
+  assert.match(html, /\.error-code \{[^}]*flex: 1 1 auto;[^}]*max-height: none;/s);
+  assert.doesNotMatch(html, /max-height:\s*calc\(100vh/);
+});
+
 test('sorting and filtering never change copied content or the copy/export messages', async () => {
   const result = resultOf(['b1', 'a2', 'b3', 'a4']);
   const { panel, html } = renderPanel(result, { copyMode: 'origin' });
