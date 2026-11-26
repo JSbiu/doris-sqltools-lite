@@ -16,7 +16,7 @@
 | --- | --- | --- | --- |
 | [x] 扩展 ID 与运行入口 | `local.doris-sqltools-lite`、名称、`main`、最低 VS Code `1.90.0` 不变；SecretStorage 命名空间不受影响 | 2026-11-04：`tests/stable-contract.test.js` 3/3 通过 | 通过 |
 | [x] 命令与快捷键 | 21 个命令 ID、中文标题、`Ctrl+Enter`、`Ctrl+Alt+Enter`；旧反馈命令已移除，新增 `copySqlReference`；集成测试与清单精确一致 | 2026-11-10：稳定契约测试更新为 21 个运行命令 | 通过 |
-| [x] 配置键 | 8 个 `dorisSqlLite.*` 配置键、默认值、范围与 `scope` 不变；新增键须向后兼容 | 2026-11-04：契约测试覆盖键、默认值和 scope | 通过 |
+| [x] 配置键 | 9 个 `dorisSqlLite.*` 配置键、默认值、范围与 `scope` 不变；新增键须向后兼容 | 2026-11-26：新增 `referenceFormat`，契约测试覆盖键、默认值、枚举和 scope | 通过 |
 | [x] 反馈 schema v1（兼容） | 旧 `schemaVersion=1` 契约保留；1.0 输出界面不再使用反馈 JSON | 2026-11-10：`tests/stable-contract.test.js`、`tests/sql-feedback.test.js` 通过；UI 已移除入口 | 通过（兼容） |
 | [x] 字段密文与密钥文件 | `enc:v1`、密钥 `version=1` 可继续解密/导入；格式变更必须给转换与兼容方案 | 2026-11-04：v1 加解密与密钥导出格式断言通过；`field-encryption.test.js`、`data-keys.test.js` 全通过 | 通过 |
 | [x] 工作区与存储边界 | 密码和字段密钥只在 SecretStorage；连接元数据为用户级设置；脚本执行要求信任工作区 | 2026-11-06：代码核对 `context.secrets`、`machine` scope 与 `isTrusted` 检查；`package-manifest.test.js` 覆盖 limited 能力 | 通过（代码/测试） |

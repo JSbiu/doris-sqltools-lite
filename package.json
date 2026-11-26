@@ -2,7 +2,7 @@
   "name": "doris-sqltools-lite",
   "displayName": "Doris SQLTools Lite",
   "description": "在 VS Code 中执行 MySQL、Apache Doris 与 Spark Thrift SQL，在统一输出面板查看结果、执行计划和完整错误，复制 AI 引用或原始内容，并流式导出完整结果。",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -315,6 +315,21 @@
           "minimum": 1,
           "maximum": 100000,
           "description": "结果面板保留并用于复制结果的最大行数。完整导出始终写出全部结果。"
+        },
+        "dorisSqlLite.referenceFormat": {
+          "type": "string",
+          "enum": [
+            "t3code",
+            "codex",
+            "markdown"
+          ],
+          "default": "t3code",
+          "enumDescriptions": [
+            "T3 Code 文件芯片引用，例如 `D:/queries/orders.sql:12-24`。",
+            "Codex 原生文件引用，例如 `【D:/queries/orders.sql†L12-L24】`。",
+            "标准 Markdown 本地文件链接，例如 `[orders.sql:12-24](file:///D:/queries/orders.sql#L12-L24)`。"
+          ],
+          "description": "“复制 SQL 引用”、结果、计划与错误 extra 复制使用的文件引用格式。修改后，已打开的输出面板在下一次复制时立即生效。"
         },
         "dorisSqlLite.exportDirectory": {
           "type": "string",

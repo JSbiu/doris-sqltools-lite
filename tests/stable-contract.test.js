@@ -41,6 +41,7 @@ const CONFIGURATION_DEFAULTS = {
   'dorisSqlLite.sqlParameters': true,
   'dorisSqlLite.readRowLimit': 0,
   'dorisSqlLite.queryIdleTimeoutMs': 300000,
+  'dorisSqlLite.referenceFormat': 't3code',
 };
 
 test('frozen 1.0 command and setting contracts remain intact', () => {
@@ -61,6 +62,10 @@ test('frozen 1.0 command and setting contracts remain intact', () => {
   assert.equal(properties['dorisSqlLite.connections'].default, undefined);
   assert.equal(properties['dorisSqlLite.connections'].scope, 'machine');
   assert.equal(properties['dorisSqlLite.exportDirectory'].scope, 'machine-overridable');
+  assert.deepEqual(
+    properties['dorisSqlLite.referenceFormat'].enum,
+    ['t3code', 'codex', 'markdown'],
+  );
 });
 
 test('frozen extension and transport contracts remain intact', () => {

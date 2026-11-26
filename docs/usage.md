@@ -343,8 +343,20 @@ ConvertTo-Json -InputObject $batches -Compress
 - `@copy: extra`（默认）：引用链接 + 引擎/连接 + 实际参数 + 耗时 + 行列数/保护字段 + 计划正文、TSV 或完整错误。结果只保留 TSV 表头作为列定义，不重复复制 `列:` 清单。
 - `@copy: origin`：只复制计划正文、TSV 或错误文本，适合贴表格和交给其他工具。
 
-SQL 正文不进入复制包，只给 Codex 文件引用，例如 `【D:/queries/orders.sql†L12-L24】`。粘贴到 Codex 后显示为可点击文件，右键可用 VS Code 打开到对应行。结果、计划和错误 `extra` 对未保存 SQL 只标“未保存 SQL”，不复制正文；显式“复制 SQL 引用”或错误引用才回退为带语言标记的原始 SQL 模板。计划请求和审核清单不重复复制。AI 反馈 JSON 不再出现在 1.0 的输出界面。
+SQL 正文不进入复制包，只给可配置的本地文件引用。`dorisSqlLite.referenceFormat` 默认 `t3code`，可按目标客户端切换 `codex` 或 `markdown`；具体格式见下一节。结果、计划和错误 `extra` 对未保存 SQL 只标“未保存 SQL”，不复制正文；显式“复制 SQL 引用”或错误引用才回退为带语言标记的原始 SQL 模板。计划请求和审核清单不重复复制。AI 反馈 JSON 不再出现在 1.0 的输出界面。
 受保护参数也按当前字段模式输出：字段密文模式下 `extra` 只带密文，字段原文模式下才带明文。
+
+### 文件引用格式
+
+`dorisSqlLite.referenceFormat` 控制“复制 SQL 引用”和结果、计划、错误 `extra` 中的来源引用，默认 `t3code`：
+
+| 值 | 输出示例 | 说明 |
+| --- | --- | --- |
+| `t3code` | `` `D:/queries/orders.sql:12-24` `` | T3 Code 文件芯片引用；单行显示 `12`，多行显示 `12-24` |
+| `codex` | `【D:/queries/orders.sql†L12-L24】` | Codex 原生文件引用 |
+| `markdown` | `[orders.sql:12-24](file:///D:/queries/orders.sql#L12-L24)` | 标准 Markdown 本地文件链接 |
+
+Markdown 链接支持 Windows 盘符、Unix 绝对路径和 UNC 路径；路径段中的空格、括号和中文会进行 URI 编码，文件名中的 `[`、`]` 会转义。未保存 SQL 保持 `未保存 SQL · L起-止`。修改设置后，已打开的输出面板在下一次复制时立即生效。
 
 ## 常见问题
 

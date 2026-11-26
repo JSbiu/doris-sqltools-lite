@@ -57,8 +57,10 @@ import {
   buildPlanCopy,
   buildResultCopy,
   buildSqlReference,
+  normalizeReferenceFormat,
   type OutputCopyContext,
   type OutputSource,
+  type ReferenceFormat,
 } from './outputCopy';
 import { DocumentSessions, SessionExpiredError, type DocumentOperation, type SessionEntry, type SessionSnapshot } from './documentSessions';
 import {
@@ -103,6 +105,12 @@ function configuredEscapeFormulas(): boolean {
   return vscode.workspace
     .getConfiguration('dorisSqlLite')
     .get<boolean>('escapeSpreadsheetFormulas', false);
+}
+
+function configuredReferenceFormat(): ReferenceFormat {
+  return normalizeReferenceFormat(
+    vscode.workspace.getConfiguration('dorisSqlLite').get<unknown>('referenceFormat'),
+  );
 }
 
 // Hue-style ${name} substitution. Applies to every connection type: it happens
@@ -375,7 +383,12 @@ class ResultPanel {
     maxRows: 1000,
     readComplete: true,
   };
-  private copyCache?: { mode: CopyMode; escapeFormulas: boolean; text: string };
+  private copyCache?: {
+    mode: CopyMode;
+    escapeFormulas: boolean;
+    referenceFormat: ReferenceFormat;
+    text: string;
+  };
   private outputRows: Row[] = [];
 
   private constructor(private readonly panel: vscode.WebviewPanel) {}
@@ -1101,18 +1114,24 @@ ${outputTabs.map((tab) => `  <button class="output-tab" type="button" role="tab"
   private async copyResult(): Promise<void> {
     const mode = this.metadata.copyMode ?? DEFAULT_COPY_MODE;
     const escapeFormulas = configuredEscapeFormulas();
+    const referenceFormat = configuredReferenceFormat();
     const cached = this.copyCache;
-    const text = cached?.mode === mode && cached.escapeFormulas === escapeFormulas ? cached.text : buildResultCopy({
+    const text = cached?.mode === mode
+      && cached.escapeFormulas === escapeFormulas
+      && cached.referenceFormat === referenceFormat
+      ? cached.text : buildResultCopy({
       mode,
       rows: this.outputRows,
       columns: this.columns,
       escapeFormulas,
+      referenceFormat,
       context: this.resultCopyContext(),
       totalRows: this.result.totalRows,
       readComplete: this.metadata.readComplete,
       truncated: this.result.truncated,
     });
-    this.copyCache = text.length <= MAX_CACHED_CLIPBOARD_CHARS ? { mode, escapeFormulas, text } : undefined;
+    this.copyCache = text.length <= MAX_CACHED_CLIPBOARD_CHARS
+      ? { mode, escapeFormulas, referenceFormat, text } : undefined;
     await vscode.env.clipboard.writeText(text);
   }
 
@@ -1123,6 +1142,7 @@ ${outputTabs.map((tab) => `  <button class="output-tab" type="button" role="tab"
     await vscode.env.clipboard.writeText(buildPlanCopy({
       mode: this.plan.copyMode,
       plan: this.plan.snapshot.plan,
+      referenceFormat: configuredReferenceFormat(),
       context,
     }));
   }
@@ -1131,6 +1151,7 @@ ${outputTabs.map((tab) => `  <button class="output-tab" type="button" role="tab"
     if (!this.error) throw new Error('当前没有可复制的错误。');
     await vscode.env.clipboard.writeText(buildErrorCopy({
       mode: this.error.copyMode,
+      referenceFormat: configuredReferenceFormat(),
       context: this.error.context,
       error: this.error.message,
     }));
@@ -1572,7 +1593,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           saved,
         },
         sql: context.sql,
-      });
+      }, configuredReferenceFormat());
       await vscode.env.clipboard.writeText(text);
       vscode.window.setStatusBarMessage('已复制 SQL 引用', 2000);
     }),

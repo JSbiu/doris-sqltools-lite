@@ -741,6 +741,27 @@ test('copy and panel TSV export follow live formula settings on an existing resu
   }
 });
 
+test('existing result copies follow live referenceFormat settings', async () => {
+  const h = harness('-- @connection: Spark数仓\nSELECT 1;', { settings: {} });
+  await h.run();
+  const panel = h.panelFor();
+  const source = h.calls.results.at(-1).metadata.source;
+  const target = source.path.replace(/\\/g, '/');
+  const range = source.startLine === source.endLine
+    ? `${source.startLine}` : `${source.startLine}-${source.endLine}`;
+  const citationRange = source.startLine === source.endLine
+    ? `L${source.startLine}` : `L${source.startLine}-L${source.endLine}`;
+  for (const [format, expected] of [
+    [undefined, `\`${target}:${range}\``],
+    ['codex', `【${target}†${citationRange}】`],
+    ['markdown', `[queries.sql:${range}](file:///${target}#${citationRange})`],
+  ]) {
+    h.options.settings.referenceFormat = format;
+    await panel.copyResult();
+    assert.ok(h.calls.clipboard.includes(expected), `referenceFormat=${format}`);
+  }
+});
+
 test('@output preserves source values by default and escapes headers and rows when enabled', async (t) => {
   const directory = exportDirectory(t);
   for (const [filename, settings, expected] of [

@@ -33,6 +33,8 @@ const clipboard = {
   },
 };
 
+const configuredSettings = {};
+
 const vscodeStub = {
   TreeItem: TreeItemStub,
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
@@ -49,7 +51,10 @@ const vscodeStub = {
     }
   },
   workspace: {
-    getConfiguration: () => ({ get: (_key, fallback) => fallback }),
+    getConfiguration: () => ({
+      get: (key, fallback) => Object.hasOwn(configuredSettings, key)
+        ? configuredSettings[key] : fallback,
+    }),
   },
   env: { clipboard },
 };
@@ -789,7 +794,7 @@ test('unified output panel exposes result and plan tabs with only copy and expor
 
   clipboard.text = undefined;
   await panel.copyPlan();
-  assert.match(clipboard.text, /【D:\/queries\/orders\.sql†L12-L24】/);
+  assert.match(clipboard.text, /`D:\/queries\/orders\.sql:12-24`/);
   assert.match(clipboard.text, /计划:\nPLAN FRAGMENT 0/);
   assert.doesNotMatch(clipboard.text, /EXPLAIN VERBOSE/);
 });
@@ -827,7 +832,64 @@ test('error tab shows the full diagnostic and shares copy and export actions', a
 
   clipboard.text = undefined;
   await panel.copyError();
-  assert.match(clipboard.text, /【D:\/queries\/orders\.sql†L12-L24】/);
+  assert.match(clipboard.text, /`D:\/queries\/orders\.sql:12-24`/);
   assert.match(clipboard.text, /错误: SparkThrift 执行失败/);
   assert.ok(clipboard.text.includes(message.split('\n')[1]));
+});
+
+test('existing output panel copies result, plan and error with the latest reference format', async (t) => {
+  delete configuredSettings.referenceFormat;
+  t.after(() => { delete configuredSettings.referenceFormat; });
+
+  const source = { path: 'D:/queries/orders.sql', startLine: 12, endLine: 24, saved: true };
+  const { panel } = renderPanel(resultOf(['one']), { copyMode: 'extra', source });
+  await panel.copyResult();
+  assert.match(clipboard.text, /`D:\/queries\/orders\.sql:12-24`/);
+
+  configuredSettings.referenceFormat = 'codex';
+  await panel.copyResult();
+  assert.match(clipboard.text, /【D:\/queries\/orders\.sql†L12-L24】/);
+  assert.doesNotMatch(clipboard.text, /`D:\/queries\/orders\.sql:12-24`/);
+
+  panel.setPlan({
+    name: '订单汇总',
+    source: 'D:/queries/orders.sql:12-24',
+    sourcePath: 'D:/queries/orders.sql',
+    startLine: 12,
+    endLine: 24,
+    saved: true,
+    copyMode: 'extra',
+    connectionName: '分析 Doris',
+    databaseType: 'Doris',
+    parameters: {},
+    sql: 'SELECT * FROM orders',
+    explainSql: 'EXPLAIN VERBOSE\nSELECT * FROM orders',
+    plan: 'PLAN FRAGMENT 0',
+    generatedAt: '2026-11-10T00:00:00.000Z',
+    durationMs: 42,
+  }, { scheme: 'file', fsPath: 'D:/queries/orders.sql', toString: () => 'file:///D:/queries/orders.sql' }, 'extra');
+  configuredSettings.referenceFormat = 'markdown';
+  await panel.copyPlan();
+  assert.match(
+    clipboard.text,
+    /\[orders\.sql:12-24\]\(file:\/\/\/D:\/queries\/orders\.sql#L12-L24\)/,
+  );
+
+  configuredSettings.referenceFormat = 'codex';
+  panel.error = {
+    label: '「订单汇总」执行失败',
+    message: 'Unknown column x',
+    copyMode: 'extra',
+    context: {
+      name: '订单汇总',
+      connectionName: '分析 Doris',
+      databaseType: 'Doris',
+      parameters: {},
+      durationMs: 42,
+      source,
+    },
+    sourceUri: { scheme: 'file', fsPath: 'D:/queries/orders.sql', toString: () => 'file:///D:/queries/orders.sql' },
+  };
+  await panel.copyError();
+  assert.match(clipboard.text, /【D:\/queries\/orders\.sql†L12-L24】/);
 });

@@ -5,7 +5,7 @@ description: 为 Doris SQLTools Lite VS Code 扩展编写可执行 SQL，处理�
 
 # Doris SQLTools Lite 使用
 
-按 1.0 输出模型核对（2026-11-11）。扩展负责执行、结果、计划、完整错误和复制；业务口径、表结构、方言、文件归属和执行权限沿用当前任务及项目规则。
+按 1.0 输出模型核对（2026-11-26）。扩展负责执行、结果、计划、完整错误和复制；业务口径、表结构、方言、文件归属和执行权限沿用当前任务及项目规则。
 
 ## 连接与传输
 
@@ -69,7 +69,11 @@ GROUP BY dt;
 - `@copy: extra` 复制引用链接、引擎/连接、实际参数、耗时，以及当前 Tab 的计划正文、结果摘要与 TSV 或完整错误。
 - `@copy: origin` 只复制当前 Tab 的原始内容：计划正文、纯 TSV 或错误文本。
 - 错误 Tab 的“导出错误”写纯错误 `.txt`；导出不追加引用或参数，复制按当前 `@copy` 模式。
-- SQL 正文不进入复制包，只给 Codex 文件引用，例如 `【D:/queries/orders.sql†L12-L24】`。该引用可直接点击；按行号读取来源文件，不要求用户重复粘贴 SQL。
+- SQL 正文不进入复制包，只给来源文件引用；按行号读取来源文件，不要求用户重复粘贴 SQL。引用格式由 `dorisSqlLite.referenceFormat` 控制，默认 `t3code`：
+  - `t3code`：T3 Code 文件芯片，例如 `` `D:/queries/orders.sql:12-24` ``。
+  - `codex`：Codex 原生文件引用，例如 `【D:/queries/orders.sql†L12-L24】`。
+  - `markdown`：标准 Markdown 本地文件链接，例如 `[orders.sql:12-24](file:///D:/queries/orders.sql#L12-L24)`。
+- 修改引用格式后，已打开输出面板的下一次复制立即使用新格式。未保存 SQL 仍显示 `未保存 SQL · L起-止`。
 - 结果、计划和错误 `extra` 对未保存 SQL 只标“未保存 SQL”，不复制正文；显式“复制 SQL 引用”或错误引用才回退为带语言标记的原始 SQL 模板。
 - 受保护参数按当前字段模式输出；字段密文模式下 `extra` 只带密文。
 - 计划请求（实际 `EXPLAIN` 语句）和审核清单不进入复制包；审核清单由本 skill 维护。
@@ -96,6 +100,7 @@ GROUP BY dt;
 - 结果 TSV 的表头就是唯一列清单，不再重复输出 `列:` 行。
 - `extra` 计划用于 AI：引用、引擎/连接、参数、耗时和计划正文。
 - 复制只取面板已加载的行；完整结果用“导出”。导出会写全量，必要时重跑查询。
+- 结果、计划、错误 `extra` 和“复制 SQL 引用”共用 `dorisSqlLite.referenceFormat`；默认 `t3code`，可按目标客户端切换 `codex` 或 `markdown`。
 - 复制与导出 TSV 默认保留原值。要在电子表格中打开或粘贴时，可将 `dorisSqlLite.escapeSpreadsheetFormulas` 设为 `true`，为公式形状的列头和单元格加文本前缀。
 - 导出结果使用默认导出目录，未配置时选择位置；计划导出为 `.txt`。已有目标不覆盖。
 

@@ -2,7 +2,7 @@
 
 面向 VS Code 的 MySQL、Apache Doris 与 Spark Thrift SQL 工作台。文件中的 SQL 直接执行，结果、执行计划和执行错误进入同一个输出面板；复制只分“原始内容”和“带上下文”，导出只负责完整产物。
 
-当前发布版本 `1.0.3`。
+当前发布版本 `1.0.4`。
 
 ## 核心能力
 
@@ -12,6 +12,7 @@
 - SQL 参数：`${name}`、默认值、候选值、参数页和实际发送 SQL 预览。
 - 执行计划：MySQL `EXPLAIN`、Doris `EXPLAIN VERBOSE`、Spark `EXPLAIN FORMATTED`。
 - 复制模式：`@copy: extra` 给 AI 引用包，`@copy: origin` 只给计划原文或原始 TSV。
+- 引用格式：默认 T3 Code 行内路径，可切换 Codex 原生引用或标准 Markdown 本地文件链接。
 - 完整导出：`@output` 或面板“导出”流式写出完整 TSV。
 - 字段保护：`@encrypt` 声明的结果字段按当前输出模式处理；不再设置全局模式入口。
 - 顺序批次：作为高级命令保留，不进入日常右键菜单和输出面板。
@@ -52,7 +53,7 @@ VS Code 最低版本：`1.90.0`。
 pnpm install --frozen-lockfile
 pnpm test
 pnpm run package
-code --install-extension .\doris-sqltools-lite-1.0.3.vsix --force
+code --install-extension .\doris-sqltools-lite-1.0.4.vsix --force
 ```
 
 安装后执行 `Developer: Reload Window`。用以下命令核对版本：
@@ -103,7 +104,7 @@ GROUP BY dt;
 - 计划 Tab 复制引用、引擎/连接、参数、耗时和计划正文。
 - 结果 Tab 复制引用、引擎/连接、参数、耗时、行列数和原始 TSV；列头只由 TSV 提供，不另列字段清单。
 - 错误 Tab 复制引用、引擎/连接、参数、耗时和完整错误。
-- SQL 不复制正文，只给 Codex 文件引用，例如 `【D:/queries/orders.sql†L12-L24】`；粘贴后显示为可点击文件，右键可用 VS Code 打开到对应行。
+- SQL 不复制正文，只给来源文件引用；默认 T3 Code 行内路径，按 `dorisSqlLite.referenceFormat` 可切换为 Codex 原生引用或标准 Markdown 本地文件链接。
 
 `-- @copy: origin` 只复制当前内容：
 
@@ -112,6 +113,18 @@ GROUP BY dt;
 - 错误 Tab 复制纯错误文本。
 
 复制只使用面板已加载的行；需要完整结果时使用导出。
+
+#### 文件引用格式
+
+`dorisSqlLite.referenceFormat` 控制“复制 SQL 引用”和结果、计划、错误 `extra` 中的来源引用，默认 `t3code`：
+
+| 值 | 输出示例 | 用途 |
+| --- | --- | --- |
+| `t3code` | `` `D:/queries/orders.sql:12-24` `` | T3 Code 文件芯片；单行显示 `12`，多行显示 `12-24` |
+| `codex` | `【D:/queries/orders.sql†L12-L24】` | Codex 原生文件引用 |
+| `markdown` | `[orders.sql:12-24](file:///D:/queries/orders.sql#L12-L24)` | 标准 Markdown 本地文件链接，支持 Windows、Unix 和 UNC 路径 |
+
+未保存 SQL 仍显示为 `未保存 SQL · L12-24`。修改设置后，已打开的输出面板在下一次复制时立即生效。
 
 ### 执行计划
 
@@ -178,6 +191,7 @@ SELECT * FROM orders WHERE dt = '2026-10-30';
 | --- | --- | --- |
 | `dorisSqlLite.connections` | `[]` | 非敏感连接元数据，用户级 `machine` 作用域 |
 | `dorisSqlLite.maxResultRows` | `1000` | 面板保留和复制使用的最大行数 |
+| `dorisSqlLite.referenceFormat` | `"t3code"` | SQL 引用格式：`t3code`、`codex` 或 `markdown`；修改后下一次复制立即生效 |
 | `dorisSqlLite.exportDirectory` | `""` | TSV 默认目录；空值表示每次选择 |
 | `dorisSqlLite.exportChunkRows` | `5000` | 导出时每批写入行数 |
 | `dorisSqlLite.escapeSpreadsheetFormulas` | `false` | 复制和导出 TSV 时默认保留原值。要在电子表格中打开或粘贴时可开启公式转义 |
@@ -204,7 +218,7 @@ SELECT * FROM orders WHERE dt = '2026-10-30';
 - `extra`：引用链接、引擎/连接、实际参数、耗时、计划正文、结果摘要与 TSV 或完整错误。
 - `origin`：只复制当前 Tab 的原始内容，适合贴表格或交给其他工具。
 
-SQL 正文不进入复制包；`【D:/queries/orders.sql†L12-L24】` 是 Codex 可点击的源文件引用，AI 按行号读取。结果、计划和错误 `extra` 对未保存 SQL 只标“未保存 SQL”，不复制正文；显式“复制 SQL 引用”或错误引用才回退为带语言标记的原始 SQL 模板。计划请求、审核清单和固定提示语不重复复制；计划审核要求由 skill 维护。
+SQL 正文不进入复制包；来源引用按 `dorisSqlLite.referenceFormat` 生成，默认 T3 Code 行内路径。Codex 环境可切换为 `codex`，需要通用 Markdown 链接时使用 `markdown`。AI 按行号读取。结果、计划和错误 `extra` 对未保存 SQL 只标“未保存 SQL”，不复制正文；显式“复制 SQL 引用”或错误引用才回退为带语言标记的原始 SQL 模板。计划请求、审核清单和固定提示语不重复复制；计划审核要求由 skill 维护。
 受保护参数同样按当前字段模式输出：字段密文模式下 `extra` 只带密文，字段原文模式下才带明文。
 
 ## 开发

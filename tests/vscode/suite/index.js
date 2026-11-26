@@ -83,6 +83,7 @@ function assertConfiguration(manifest) {
     'dorisSqlLite.sqlParameters': { default: true },
     'dorisSqlLite.readRowLimit': { default: 0 },
     'dorisSqlLite.queryIdleTimeoutMs': { default: 300000, minimum: 0 },
+    'dorisSqlLite.referenceFormat': { default: 't3code' },
   };
   for (const [key, expected] of Object.entries(expectedSchema)) {
     const actual = properties[key];
