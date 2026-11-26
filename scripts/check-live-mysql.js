@@ -270,6 +270,7 @@ async function checkExportRerun(profile, password) {
   const target = path.join(os.tmpdir(), `doris-sqltools-live-export-${process.pid}-${Date.now()}.tsv`);
   const session = await openMysqlSession(profile, password);
   const chunkRows = 5000;
+  const encodeOptions = { escapeFormulas: false };
   const out = fs.createWriteStream(target, { encoding: 'utf8' });
   const write = async (text) => {
     if (!out.write(text)) {
@@ -285,10 +286,10 @@ async function checkExportRerun(profile, password) {
   const flush = async () => {
     if (!headerWritten) {
       headerWritten = true;
-      await write(encodeTsvHeader(columns, {}));
+      await write(encodeTsvHeader(columns, encodeOptions));
     }
     written += buffer.length;
-    const block = encodeTsvRows(buffer, columns, {});
+    const block = encodeTsvRows(buffer, columns, encodeOptions);
     buffer = [];
     await write(block);
   };

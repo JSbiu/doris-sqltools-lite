@@ -27,6 +27,7 @@ export interface ResultCopyInput {
   mode: CopyMode;
   rows: readonly Row[];
   columns: readonly string[];
+  escapeFormulas?: boolean;
   context: OutputCopyContext;
   totalRows: number;
   readComplete: boolean;
@@ -94,7 +95,7 @@ export function buildSqlReference(context: OutputCopyContext): string {
 }
 
 export function buildResultCopy(input: ResultCopyInput): string {
-  const text = toTsv([...input.rows], [...input.columns]);
+  const text = toTsv([...input.rows], [...input.columns], { escapeFormulas: input.escapeFormulas });
   if (input.mode === 'origin') return text;
 
   const resultLine = input.truncated

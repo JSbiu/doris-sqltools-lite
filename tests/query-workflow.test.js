@@ -723,6 +723,39 @@ test('in-memory export feedback does not claim another SQL was submitted', async
   assert.equal(h.calls.executed.length, 1);
 });
 
+test('copy and panel TSV export follow live formula settings on an existing result', async () => {
+  const h = harness('-- @connection: Spark数仓\n-- @copy: origin\nSELECT 1;', { target: memoryTarget, settings: {} });
+  protectedRows(h, [{ '@heading': '@ wed venue' }], ['@heading']);
+  await h.run();
+  const panel = h.panelFor();
+  for (const [escapeFormulas, expected] of [
+    [undefined, '@heading\r\n@ wed venue'],
+    [true, "'@heading\r\n'@ wed venue"],
+    [false, '@heading\r\n@ wed venue'],
+  ]) {
+    h.options.settings.escapeSpreadsheetFormulas = escapeFormulas;
+    await panel.copyResult();
+    assert.equal(h.calls.clipboard, expected);
+    assert.equal(await panel.export('tsv'), true);
+    assert.equal(h.calls.writes.at(-1).text, `${expected}\r\n`);
+  }
+});
+
+test('@output preserves source values by default and escapes headers and rows when enabled', async (t) => {
+  const directory = exportDirectory(t);
+  for (const [filename, settings, expected] of [
+    ['raw.tsv', {}, '@heading\r\n@ wed venue\r\n'],
+    ['spreadsheet.tsv', { escapeSpreadsheetFormulas: true }, "'@heading\r\n'@ wed venue\r\n"],
+  ]) {
+    const sql = `-- @connection: Spark数仓\n-- @output: ${filename}\nSELECT 1;`;
+    const h = harness(sql, { settings, sourceFile: path.join(directory, 'source.sql') });
+    protectedRows(h, [{ '@heading': '@ wed venue' }], ['@heading']);
+    await h.run();
+    assert.equal(h.calls.feedback.value.status, 'success');
+    assert.equal(fs.readFileSync(path.join(directory, filename), 'utf8'), expected);
+  }
+});
+
 test('successful direct-export feedback references the completed file and no SQL or result text', async (t) => {
   const directory = exportDirectory(t);
   const h = harness('-- @connection: Spark数仓\n-- @name: 完整核查\n-- @output: orders.tsv\nSELECT 1;', { sourceFile: path.join(directory, 'orders.sql'), rowCount: 11 });

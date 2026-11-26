@@ -79,7 +79,7 @@ function assertConfiguration(manifest) {
     'dorisSqlLite.maxResultRows': { default: 1000, minimum: 1, maximum: 100000 },
     'dorisSqlLite.exportDirectory': { default: '', scope: 'machine-overridable' },
     'dorisSqlLite.exportChunkRows': { default: 5000, minimum: 100, maximum: 100000 },
-    'dorisSqlLite.escapeSpreadsheetFormulas': { default: true },
+    'dorisSqlLite.escapeSpreadsheetFormulas': { default: false },
     'dorisSqlLite.sqlParameters': { default: true },
     'dorisSqlLite.readRowLimit': { default: 0 },
     'dorisSqlLite.queryIdleTimeoutMs': { default: 300000, minimum: 0 },

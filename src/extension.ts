@@ -99,14 +99,10 @@ function configuredExportChunkRows(): number {
   return Number.isInteger(raw) && raw > 0 ? raw : TSV_CHUNK_ROWS;
 }
 
-// Spreadsheets evaluate a cell starting with `=`, `@` or a non-numeric `+`/`-`,
-// so an exported result carrying user-controlled text becomes an injection
-// vector the moment it is opened or pasted into a sheet. On by default; the
-// switch exists for pipelines that need the stored value byte for byte.
 function configuredEscapeFormulas(): boolean {
   return vscode.workspace
     .getConfiguration('dorisSqlLite')
-    .get<boolean>('escapeSpreadsheetFormulas', true);
+    .get<boolean>('escapeSpreadsheetFormulas', false);
 }
 
 // Hue-style ${name} substitution. Applies to every connection type: it happens
@@ -379,7 +375,7 @@ class ResultPanel {
     maxRows: 1000,
     readComplete: true,
   };
-  private copyCache?: { mode: CopyMode; text: string };
+  private copyCache?: { mode: CopyMode; escapeFormulas: boolean; text: string };
   private outputRows: Row[] = [];
 
   private constructor(private readonly panel: vscode.WebviewPanel) {}
@@ -1104,16 +1100,19 @@ ${outputTabs.map((tab) => `  <button class="output-tab" type="button" role="tab"
 
   private async copyResult(): Promise<void> {
     const mode = this.metadata.copyMode ?? DEFAULT_COPY_MODE;
-    const text = this.copyCache?.mode === mode ? this.copyCache.text : buildResultCopy({
+    const escapeFormulas = configuredEscapeFormulas();
+    const cached = this.copyCache;
+    const text = cached?.mode === mode && cached.escapeFormulas === escapeFormulas ? cached.text : buildResultCopy({
       mode,
       rows: this.outputRows,
       columns: this.columns,
+      escapeFormulas,
       context: this.resultCopyContext(),
       totalRows: this.result.totalRows,
       readComplete: this.metadata.readComplete,
       truncated: this.result.truncated,
     });
-    this.copyCache = text.length <= MAX_CACHED_CLIPBOARD_CHARS ? { mode, text } : undefined;
+    this.copyCache = text.length <= MAX_CACHED_CLIPBOARD_CHARS ? { mode, escapeFormulas, text } : undefined;
     await vscode.env.clipboard.writeText(text);
   }
 

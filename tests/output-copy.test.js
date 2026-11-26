@@ -55,6 +55,17 @@ test('origin result is pure TSV and extra result adds facts without SQL body', (
   assert.doesNotMatch(extra, /SELECT \* FROM orders/);
 });
 
+test('the formula option applies to the TSV in both copy modes', () => {
+  const input = {
+    rows: [{ '@title': '=1+1' }], columns: ['@title'],
+    context, totalRows: 1, readComplete: true, truncated: false,
+  };
+  assert.equal(buildResultCopy({ ...input, mode: 'origin' }), '@title\r\n=1+1');
+  assert.equal(buildResultCopy({ ...input, mode: 'origin', escapeFormulas: true }), "'@title\r\n'=1+1");
+  assert.ok(buildResultCopy({ ...input, mode: 'extra', escapeFormulas: false }).endsWith('\n\n@title\r\n=1+1'));
+  assert.ok(buildResultCopy({ ...input, mode: 'extra', escapeFormulas: true }).endsWith("\n\n'@title\r\n'=1+1"));
+});
+
 test('plan origin is pure plan text and extra carries facts, not the explain request or checklist', () => {
   const plan = 'PLAN FRAGMENT 0\n  TABLE: orders';
   assert.equal(buildPlanCopy({ mode: 'origin', plan, context }), plan);

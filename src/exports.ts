@@ -9,9 +9,6 @@ export function isExportFormat(value: unknown): value is ExportFormat {
 export const TSV_CHUNK_ROWS = 5_000;
 
 export interface TsvEncodeOptions {
-  // Neutralise spreadsheet formulas. On unless explicitly disabled: a result set
-  // routinely carries user-controlled text, and pasting it into a spreadsheet
-  // would otherwise execute it.
   escapeFormulas?: boolean;
 }
 
@@ -53,7 +50,7 @@ export function toTsv(rows: Row[], columns: string[], options: TsvEncodeOptions 
 const TSV_SEPARATOR = '\t';
 
 function createCellEncoder(options: TsvEncodeOptions): (value: unknown) => string {
-  const escapeFormulas = options.escapeFormulas !== false;
+  const escapeFormulas = options.escapeFormulas === true;
   return (value) => {
     const displayed = displayValue(value);
     const text = escapeFormulas ? escapeSpreadsheetFormula(displayed) : displayed;

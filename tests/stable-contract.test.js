@@ -37,7 +37,7 @@ const CONFIGURATION_DEFAULTS = {
   'dorisSqlLite.maxResultRows': 1000,
   'dorisSqlLite.exportDirectory': '',
   'dorisSqlLite.exportChunkRows': 5000,
-  'dorisSqlLite.escapeSpreadsheetFormulas': true,
+  'dorisSqlLite.escapeSpreadsheetFormulas': false,
   'dorisSqlLite.sqlParameters': true,
   'dorisSqlLite.readRowLimit': 0,
   'dorisSqlLite.queryIdleTimeoutMs': 300000,

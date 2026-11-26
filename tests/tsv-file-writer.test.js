@@ -57,7 +57,7 @@ async function fixture(t, { create = createTsvFileWriter, filename = 'result.tsv
   const progress = [];
   const writer = create(target, {
     chunkRows: 2,
-    escapeFormulas: true,
+    escapeFormulas: false,
     onProgress: (rows) => progress.push(rows),
     ...options,
     token,
@@ -114,7 +114,8 @@ test('begin uses lstat then exclusive private same-directory temporary creation'
 });
 
 test('streams existing TSV encoding without BOM and counts only completed writes', async (t) => {
-  const { writer, target, progress } = await fixture(t);
+  const encodeOptions = { escapeFormulas: true };
+  const { writer, target, progress } = await fixture(t, encodeOptions);
   const columns = ['=head', 'tab', 'note', 'quote', 'binary', 'nested', 'nil', 'big'];
   const rows = [
     { '=head': '=1+1', tab: 'x\ty', note: '中\r\n文', quote: 'a"b', binary: Buffer.from([0, 255]), nested: { n: 9n }, nil: null, big: 9007199254740993n },
@@ -130,16 +131,16 @@ test('streams existing TSV encoding without BOM and counts only completed writes
   assert.deepEqual(progress, [2]);
   await writer.write(rows[2]);
   await missing(target);
-  assert.equal(await fs.readFile(writer.temporaryPath, 'utf8'), `${toTsv(rows.slice(0, 2), columns)}\r\n`);
+  assert.equal(await fs.readFile(writer.temporaryPath, 'utf8'), `${toTsv(rows.slice(0, 2), columns, encodeOptions)}\r\n`);
   assert.equal(await writer.finish(), 3);
   assert.equal(writer.rowsWritten, 3);
   assert.deepEqual(progress, [2, 3]);
   const bytes = await fs.readFile(target);
-  assert.equal(bytes.toString('utf8'), `${toTsv(rows, columns)}\r\n`);
+  assert.equal(bytes.toString('utf8'), `${toTsv(rows, columns, encodeOptions)}\r\n`);
   assert.notDeepEqual(bytes.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
   await missing(writer.temporaryPath);
   await writer.abort();
-  assert.equal(await fs.readFile(target, 'utf8'), `${toTsv(rows, columns)}\r\n`);
+  assert.equal(await fs.readFile(target, 'utf8'), `${toTsv(rows, columns, encodeOptions)}\r\n`);
 });
 
 test('honours disabled formula escaping in both header and body', async (t) => {

@@ -84,25 +84,32 @@ test('prefixes a formula-shaped cell with the spreadsheet text marker', () => {
   const tsv = toTsv(
     [{ a: '=1+1', b: '@SUM(1)', c: '-2+3', d: 'plain', e: '-5' }],
     ['a', 'b', 'c', 'd', 'e'],
+    { escapeFormulas: true },
   );
 
   assert.equal(tsv.split('\r\n')[1], "'=1+1\t'@SUM(1)\t'-2+3\tplain\t-5");
 });
 
 test('keeps the marker inside the quotes when the value also needs quoting', () => {
-  const row = toTsv([{ a: '=x\ty' }], ['a']).split('\r\n')[1];
+  const row = toTsv([{ a: '=x\ty' }], ['a'], { escapeFormulas: true }).split('\r\n')[1];
 
   assert.equal(row, `"'=x\ty"`);
 });
 
 test('escapes a column name that looks like a formula', () => {
-  assert.equal(toTsv([], ['=col']), "'=col");
+  assert.equal(toTsv([], ['=col'], { escapeFormulas: true }), "'=col");
 });
 
-test('can export the stored value verbatim when escaping is turned off', () => {
-  const row = toTsv([{ a: '=1+1' }], ['a'], { escapeFormulas: false }).split('\r\n')[1];
-
-  assert.equal(row, '=1+1');
+test('preserves formula-shaped headers and values by default and when escaping is explicitly off', () => {
+  const columns = ['@heading', '=column'];
+  const rows = [{ '@heading': '@ wed venue', '=column': '=1+1' }];
+  const unescaped = '@heading\t=column\r\n@ wed venue\t=1+1';
+  for (const options of [undefined, { escapeFormulas: false }]) {
+    assert.equal(toTsv(rows, columns, options), unescaped);
+    assert.deepEqual([...toTsvBlocks(rows, columns, 1, options)], [
+      '@heading\t=column\r\n', '@ wed venue\t=1+1\r\n',
+    ]);
+  }
 });
 
 test('honours a custom block size together with escaping', () => {

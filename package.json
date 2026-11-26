@@ -331,8 +331,8 @@
         },
         "dorisSqlLite.escapeSpreadsheetFormulas": {
           "type": "boolean",
-          "default": true,
-          "description": "对可能被 Excel、LibreOffice 或 Google Sheets 当作公式的单元格添加文本前缀。下游工具需要原值时关闭。"
+          "default": false,
+          "description": "为复制和导出的 TSV 单元格添加文本前缀，防止 Excel、LibreOffice 或 Google Sheets 将其当作公式。默认保留原值，面向电子表格时可开启。"
         },
         "dorisSqlLite.sqlParameters": {
           "type": "boolean",
