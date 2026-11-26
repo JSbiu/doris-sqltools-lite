@@ -46,7 +46,7 @@
 | --- | --- | --- |
 | `action` | `"query" \| "export" \| "explain" \| "batch"` | 操作类型 |
 | `status` | `"success" \| "failed" \| "cancelled"` | 最终状态 |
-| `submitted` | `boolean` | 本操作是否向数据库提交过 SQL |
+| `submitted` | `boolean` | 驱动是否发出过 SQL。提交响应丢失时仍为 `true` |
 | `generatedAt` | `string` | ISO 8601 完成时间 |
 | `durationMs` | `number` | 操作持续时间，单位毫秒 |
 | `sessionState` | `"retained" \| "lost" \| "not-opened"` | 结束时业务会话状态 |
@@ -54,7 +54,7 @@
 | `error` | `string` | 脱敏后的错误摘要 |
 | `warning` | `string` | 脱敏后的警告摘要 |
 
-`submitted=false` 可以表示执行前取消、连接失败、参数失败，也可以表示把完整内存结果直接保存为文件。判断时需要同时读取 `action` 和 `status`。
+`submitted=false` 可以表示执行前取消、发前会话检查失败、参数失败，也可以表示把完整内存结果直接保存为文件。判断时需要同时读取 `action` 和 `status`。
 
 ### 结果与行数
 
@@ -104,7 +104,7 @@
 ```json
 {
   "schemaVersion": 1,
-  "extensionVersion": "1.0.1",
+  "extensionVersion": "1.0.2",
   "name": "订单明细",
   "connectionName": "分析 Doris",
   "databaseType": "Doris",

@@ -41,7 +41,7 @@ VS Code 接口层可以组合纯逻辑模块，纯逻辑模块不反向依赖 UI
 | `mysqlSession.ts` | MySQL/Doris streaming、取消、DDL/DML |
 | `hiveSession.ts` | HiveServer2/Spark Thrift 握手、轮询、fetch、取消 |
 | `hiveResult.ts` | Hive 列式结果解码与类型保持 |
-| `idleGuard.ts` | 状态请求和行间空闲超时 |
+| `idleGuard.ts` | Spark 提交和状态请求的超时，以及结果空闲超时 |
 
 两个驱动向 UI 暴露相同的 `QuerySession` 语义。协议差异留在驱动内部。
 
@@ -66,6 +66,7 @@ VS Code 接口层可以组合纯逻辑模块，纯逻辑模块不反向依赖 UI
 | 模块 | 职责 |
 | --- | --- |
 | `documentSessions.ts` | 文件级互斥、按连接保留会话、快照失效 |
+| `sessionSql.ts` | 保守判断 SQL 是否会保留会话的可重连状态 |
 | `batchExecution.ts` | 分批定义、预检、顺序执行和逐步记录 |
 | `batchScript.ts` | PowerShell 进程、字节上限、取消和进程树终止 |
 | `batchProgress.ts` | 长任务通知、阶段、参数摘要与计时 |
@@ -112,6 +113,8 @@ VS Code 接口层可以组合纯逻辑模块，纯逻辑模块不反向依赖 UI
 - 来源文件状态
 
 截断结果的全量导出使用该快照重跑原 SQL。快照失效时要求重新查询。
+
+驱动在发出 SQL 时通知 `DocumentSessions` 更新执行次序，并将可能修改状态的语句记入该会话。默认数据库由驱动初始化。已有会话在发前检查失败时，仅普通查询、计划和直接导出可以更换无自定义状态的会话。Spark Thrift 的提交、轮询和拉取与 TCP 断线信号同时等待，复用长空闲会话还会先探活。
 
 ## 预览上限
 

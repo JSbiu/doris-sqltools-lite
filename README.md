@@ -2,13 +2,13 @@
 
 面向 VS Code 的 MySQL、Apache Doris 与 Spark Thrift SQL 工作台。文件中的 SQL 直接执行，结果、执行计划和执行错误进入同一个输出面板；复制只分“原始内容”和“带上下文”，导出只负责完整产物。
 
-当前发布版本：`1.0.1`。
+当前发布版本 `1.0.2`。
 
 ## 核心能力
 
 - 光标级执行：`Ctrl+Enter` 执行光标所在或最近一条 SQL。
 - 统一输出：结果、计划和错误共用同一个面板、三个按需出现的 Tab、两个动作：复制、导出。
-- 文件级连接：文件默认连接、语句级连接覆盖和按连接保留会话。
+- 文件级连接：文件默认连接、语句级连接覆盖和按连接保留会话。普通查询、计划和 `@output` 发现只执行过明确只读语句的会话已断开时，会在提交前重连一次。
 - SQL 参数：`${name}`、默认值、候选值、参数页和实际发送 SQL 预览。
 - 执行计划：MySQL `EXPLAIN`、Doris `EXPLAIN VERBOSE`、Spark `EXPLAIN FORMATTED`。
 - 复制模式：`@copy: extra` 给 AI 引用包，`@copy: origin` 只给计划原文或原始 TSV。
@@ -52,7 +52,7 @@ VS Code 最低版本：`1.90.0`。
 pnpm install --frozen-lockfile
 pnpm test
 pnpm run package
-code --install-extension .\doris-sqltools-lite-1.0.1.vsix --force
+code --install-extension .\doris-sqltools-lite-1.0.2.vsix --force
 ```
 
 安装后执行 `Developer: Reload Window`。用以下命令核对版本：
@@ -183,7 +183,7 @@ SELECT * FROM orders WHERE dt = '2026-10-30';
 | `dorisSqlLite.escapeSpreadsheetFormulas` | `true` | 转义电子表格公式形状的单元格 |
 | `dorisSqlLite.sqlParameters` | `true` | 启用 `${name}` 参数替换 |
 | `dorisSqlLite.readRowLimit` | `0` | 读取停止上限；`0` 跟随预览上限，`-1` 读取完整结果 |
-| `dorisSqlLite.queryIdleTimeoutMs` | `300000` | 状态请求或相邻数据行的空闲超时 |
+| `dorisSqlLite.queryIdleTimeoutMs` | `300000` | Spark Thrift 提交、单次状态查询和结果拉取的超时，以及 MySQL/Doris 结果开始返回后的空闲超时。`0` 关闭此超时 |
 
 ## 安全摘要
 

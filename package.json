@@ -2,7 +2,7 @@
   "name": "doris-sqltools-lite",
   "displayName": "Doris SQLTools Lite",
   "description": "在 VS Code 中执行 MySQL、Apache Doris 与 Spark Thrift SQL，在统一输出面板查看结果、执行计划和完整错误，复制 AI 引用或原始内容，并流式导出完整结果。",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -348,7 +348,7 @@
           "type": "number",
           "default": 300000,
           "minimum": 0,
-          "description": "连接无响应多久后视为中断，单位毫秒。它衡量单个状态请求或相邻数据行之间的等待，不限制 Spark 任务的总运行时长。0 关闭检查。"
+          "description": "查询无响应多久后视为中断，单位毫秒。适用于 Spark Thrift 提交、单次状态请求和结果拉取，以及 MySQL/Doris 结果开始返回后的等待。0 关闭此超时。"
         }
       }
     }
