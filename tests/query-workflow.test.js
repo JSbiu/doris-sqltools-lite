@@ -328,6 +328,25 @@ function failBeforeSend(session) {
   };
 }
 
+test('a warehouse SELECT with functions and a hint keeps the session eligible for reconnection', async () => {
+  const sql = String.raw`-- @default-connection: Spark数仓
+SELECT /*+ COALESCE(1) */ DATE_SUB(CURRENT_DATE(), 1), REGEXP_EXTRACT(url, '\\d+'),
+  CAST(amount AS DECIMAL(10, 2)) FROM orders;
+SELECT 2;`;
+  const h = harness(sql);
+  await h.run();
+  assert.equal(h.calls.feedback.value.status, 'success');
+  const execute = h.session.execute;
+  failBeforeSend(h.session);
+  h.profileSessions.set('spark', { broken: false, close: async () => {}, execute });
+  h.editor.selection.start = h.editor.selection.end = sql.lastIndexOf('SELECT');
+  await h.run();
+  assert.deepEqual(h.calls.opened, ['spark', 'spark']);
+  assert.deepEqual(h.calls.closed, ['spark']);
+  assert.equal(h.calls.executed.length, 2);
+  assert.equal(h.calls.feedback.value.status, 'success');
+});
+
 for (const action of ['query', 'plan', 'output']) {
   test(`${action} reconnects once when a clean reused session fails before submission`, async (t) => {
     const directory = action === 'output' ? exportDirectory(t) : undefined;

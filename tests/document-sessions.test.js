@@ -14,6 +14,18 @@ test('read-only classification handles comments, quotes, CTEs and ordinary plans
   ]) assert.equal(isSessionReadOnly(sql), true, sql);
 });
 
+test('warehouse SELECT supports common functions, parameterized types, SQL escapes and optimizer hints', () => {
+  for (const sql of [
+    'SELECT /*+ BROADCAST(b) */ DATE_SUB(CURRENT_DATE(), 1), FROM_UNIXTIME(ts), TO_DATE(ds), NVL(a.id, b.id) FROM a JOIN b ON a.id = b.id',
+    'SELECT /*+ COALESCE(1) */ DENSE_RANK() OVER (PARTITION BY ds ORDER BY id), GET_JSON_OBJECT(body, \'$.id\'), CONCAT_WS(\'-\', ds, id) FROM t',
+    'SELECT CAST(a AS DECIMAL(10, 2)), CAST(b AS VARCHAR(50)), ABS(1), db.ABS(1), db.`normalize`(a) FROM t',
+    "SELECT transform(array(1, 2), n -> n + 1), 'GET_LOCK(' AS demo",
+    String.raw`SELECT REGEXP_EXTRACT(url, '\\d+'), '\'', "quote: \"", 'x\'; INTO @n := 1' FROM t`,
+    'EXPLAIN FORMAT=JSON WITH items(id) AS (SELECT DATE_SUB(CURRENT_DATE(), 1)) SELECT id FROM items',
+    'SELECT LAST_INSERT_ID(), IS_FREE_LOCK(\'foo\')',
+  ]) assert.equal(isSessionReadOnly(sql), true, sql);
+});
+
 test('read-only classification rejects writes, side effects and ambiguous SQL', () => {
   for (const sql of [
     '', '-- SELECT 1', 'SELECT', 'SELECT 1; SET @n = 1',
@@ -22,11 +34,19 @@ test('read-only classification rejects writes, side effects and ambiguous SQL', 
     'ADD JAR example.jar', 'LOAD DATA INPATH \'x\' INTO TABLE t', 'CALL prepare()',
     'WITH items AS (SELECT 1) DELETE FROM items', 'WITH items AS (SELECT 1) INSERT INTO t SELECT * FROM items',
     'SELECT n INTO @n FROM t', "SELECT * FROM t INTO OUTFILE '/example'", 'SELECT IF(1, @n := 1, 0)',
-    'SELECT LAST_INSERT_ID(99)', "SELECT GET_LOCK('key', 1)", 'SELECT my_function()', 'SELECT db.ABS(1)',
-    'SELECT `side_effect`()', 'SELECT NEXT VALUE FOR sequence', 'SELECT n FROM t FOR UPDATE',
+    'SELECT LAST_INSERT_ID(99)', "SELECT GET_LOCK('key', 1)", "SELECT db.`release_lock`('key')",
+    'SELECT RELEASE_ALL_LOCKS()', 'SELECT SET_CONFIG(\'app.setting\', \'value\', false)',
+    'SELECT NEXT VALUE FOR sequence', 'SELECT NEXTVAL(sequence)', 'SELECT n FROM t FOR UPDATE',
+    "SELECT TRANSFORM(id) USING 'filter.py' AS (id) FROM t",
     'SELECT * FROM t FOR SHARE', 'SELECT * FROM t LOCK IN SHARE MODE', 'EXPLAIN ANALYZE SELECT 1',
     'DESC ANALYZE SELECT 1', 'SELECT SQL_CALC_FOUND_ROWS * FROM t LIMIT 1',
+    'EXPLAIN WITH items AS (SELECT 1) DELETE FROM items',
+    'EXPLAIN FORMAT=JSON WITH items AS (SELECT 1) UPDATE items SET id = 2',
     'SELECT 1 /*! INTO @n */', '/*M! SET @n=1 */ SELECT 1', '/* outer /* inner */ outer */ SELECT 1',
+    'SELECT /*+ BKA(t) set_var(sort_buffer_size=16) */ 1 FROM t',
+    "SELECT /*+ COALESCE(1) */ 1 INTO OUTFILE '/example'",
+    String.raw`SELECT '\'', REGEXP_EXTRACT(url, '\\d+') FROM t; SET @n = 1`,
+    String.raw`SELECT '\'', col INTO @n FROM t`,
     "SELECT 'unterminated", 'SELECT 1 /* unterminated', 'SELECT (1',
   ]) assert.equal(isSessionReadOnly(sql), false, sql);
 });
