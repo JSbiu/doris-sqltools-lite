@@ -17,12 +17,15 @@
 // wording because they mean different things to the user: rows that stopped
 // arriving is a broken answer, whereas a status request that never came back is
 // a statement whose outcome has simply become unknowable.
-export type IdleTimeoutStage = 'result' | 'status';
+export type IdleTimeoutStage = 'result' | 'status' | 'submission';
 
 export class QueryIdleTimeoutError extends Error {
   public constructor(timeoutMs: number, stage: IdleTimeoutStage = 'result') {
     super(
-      stage === 'status'
+      stage === 'submission'
+        ? `连接已中断：${formatDuration(timeoutMs)} 内未收到 Spark Thrift 的 SQL 提交响应。` +
+          '服务端可能已经收到语句，请核对执行状态。'
+        : stage === 'status'
         ? `连接已中断：连续 ${formatDuration(timeoutMs)} 没能取到查询状态。` +
           '状态查询只是一次轻量往返，耗时与服务端要跑多久无关，' +
           '所以这么久没有任何响应，基本可以断定连接已经不可用' +
@@ -157,13 +160,17 @@ export function createRequestGuard(
   const abandoned: Promise<RequestOutcome<never>> = cancelled.then(() => ({ kind: 'cancelled' }));
 
   return {
-    run<T>(request: Promise<T>): Promise<RequestOutcome<T>> {
+    async run<T>(request: Promise<T>): Promise<RequestOutcome<T>> {
       guard.noteActivity();
       const settled: Promise<RequestOutcome<T>> = request.then(
         (value) => ({ kind: 'done', value }),
         (error: unknown) => ({ kind: 'failed', error }),
       );
-      return Promise.race<RequestOutcome<T>>([settled, stalled, abandoned]);
+      try {
+        return await Promise.race<RequestOutcome<T>>([settled, stalled, abandoned]);
+      } finally {
+        guard.pause();
+      }
     },
     dispose(): void {
       guard.dispose();

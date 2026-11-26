@@ -1,9 +1,11 @@
-import { QueryCancelledError, type QuerySession } from './querySession';
+import { QueryCancelledError, SessionUnavailableError, type CancelSignal, type QuerySession, type QuerySummary, type RowSink } from './querySession';
+import { isSessionReadOnly } from './sessionSql';
 
 export interface SessionEntry {
   readonly documentKey: string;
   readonly profileId: string;
   session?: QuerySession;
+  hasCustomState: boolean;
   revision: number;
   valid: boolean;
   closing?: Promise<void>;
@@ -82,7 +84,9 @@ export class DocumentSessions {
       profiles = new Map();
       this.entries.set(operation.documentKey, profiles);
     }
-    const entry: SessionEntry = { documentKey: operation.documentKey, profileId, revision: 0, valid: true };
+    const entry: SessionEntry = {
+      documentKey: operation.documentKey, profileId, revision: 0, valid: true, hasCustomState: false,
+    };
     profiles.set(profileId, entry);
     try {
       const session = await factory();
@@ -100,13 +104,45 @@ export class DocumentSessions {
     }
   }
 
-  public startStatement(operation: DocumentOperation, entry: SessionEntry): QuerySession {
+  public async execute(
+    operation: DocumentOperation, entry: SessionEntry, sql: string, signal: CancelSignal,
+    sink: RowSink, onSubmitted?: () => void,
+  ): Promise<QuerySummary> {
     this.assertOperation(operation);
-    if (entry.documentKey !== operation.documentKey || operation.profileId !== entry.profileId || !this.current(entry)) {
+    const session = entry.session;
+    if (entry.documentKey !== operation.documentKey || operation.profileId !== entry.profileId
+      || !session || !this.current(entry)) {
       throw new SessionExpiredError();
     }
-    entry.revision += 1;
-    return entry.session!;
+    const modifiesState = !entry.hasCustomState && !isSessionReadOnly(sql);
+    return session.execute(sql, signal, sink, () => {
+      entry.revision += 1;
+      entry.hasCustomState ||= modifiesState;
+      onSubmitted?.();
+    });
+  }
+
+  public async runQuery(
+    operation: DocumentOperation, profileId: string, factory: () => Promise<QuerySession>,
+    run: (entry: SessionEntry) => Promise<QuerySummary>, onReconnect: () => void,
+  ): Promise<QuerySummary> {
+    operation.profileId = profileId;
+    this.assertOperation(operation);
+    const previous = this.entries.get(operation.documentKey)?.get(profileId);
+    if (!previous?.session) return run(await this.open(operation, profileId, factory));
+    const revision = previous.revision;
+    try {
+      return await run(previous);
+    } catch (error) {
+      if (!(error instanceof SessionUnavailableError) || previous.revision !== revision) throw error;
+      await this.discard(previous);
+      this.assertOperation(operation);
+      if (previous.hasCustomState) {
+        throw new Error('原连接已断开，会话状态已丢失。请重新执行 USE、SET 等初始化语句；本次语句未自动重试。', { cause: error });
+      }
+      onReconnect();
+      return run(await this.open(operation, profileId, factory));
+    }
   }
 
   public snapshot(entry: SessionEntry): SessionSnapshot {
@@ -114,7 +150,10 @@ export class DocumentSessions {
   }
 
   public validate(snapshot: SessionSnapshot): SessionEntry {
-    if (!this.current(snapshot.entry) || snapshot.entry.revision !== snapshot.revision) throw new SessionExpiredError();
+    if (!this.current(snapshot.entry) || !snapshot.entry.session || snapshot.entry.session.broken
+      || snapshot.entry.revision !== snapshot.revision) {
+      throw new SessionExpiredError();
+    }
     return snapshot.entry;
   }
 
@@ -148,8 +187,7 @@ export class DocumentSessions {
   }
 
   private current(entry: SessionEntry): boolean {
-    return entry.valid && !!entry.session && !entry.session.broken
-      && this.entries.get(entry.documentKey)?.get(entry.profileId) === entry;
+    return entry.valid && this.entries.get(entry.documentKey)?.get(entry.profileId) === entry;
   }
 
   private assertOperation(operation: DocumentOperation): void {

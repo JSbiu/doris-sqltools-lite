@@ -6,7 +6,7 @@ const { createRequire } = require('node:module');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
 const idle = require('../out/idleGuard');
-const { neverCancelled, QueryCancelledError } = require('../out/querySession');
+const { neverCancelled, QueryCancelledError, SessionUnavailableError } = require('../out/querySession');
 const { thrift } = require('hive-driver');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -27,13 +27,13 @@ function cancellation() {
     cancel(nextReason = 'user') { requested = true; reason = nextReason; for (const listener of [...listeners]) listener(); },
   };
 }
-async function bounded(promise) {
+async function bounded(promise, deadline = 1500) {
   // A referenced timer keeps the fake network test alive while the production
   // cancellation guard deliberately unrefs its own timer.
   let timer;
   try {
     return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('session did not finish')), 1500);
+      timer = setTimeout(() => reject(new Error('session did not finish')), deadline);
     })]);
   } finally {
     clearTimeout(timer);
@@ -44,8 +44,9 @@ function loadSession(name, className, dependencies = {}) {
   const realRequire = createRequire(filename);
   const module = { exports: {} };
   const scaled = (ms) => ms >= 2000 ? Math.max(40, Math.round(ms / 50)) : ms;
-  vm.runInNewContext(fs.readFileSync(filename, 'utf8') + `\nmodule.exports.Session = ${className};`, {
-    module, exports: module.exports, Buffer,
+  const transportExport = name === 'hiveSession' ? 'module.exports.Transport = HiveTransport;' : '';
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8') + `\nmodule.exports.Session = ${className}; ${transportExport}`, {
+    module, exports: module.exports, Buffer, AbortController, Error,
     setTimeout: (callback, ms) => setTimeout(callback, scaled(ms)), clearTimeout,
     require: (id) => {
       if (id === './idleGuard') return { ...idle,
@@ -55,7 +56,7 @@ function loadSession(name, className, dependencies = {}) {
       return dependencies[id] ?? realRequire(id);
     },
   });
-  return module.exports.Session;
+  return module.exports;
 }
 function sink(onRow = () => {}) {
   return { onColumns() {}, onAffectedRows() {}, onRow };
@@ -69,27 +70,29 @@ class RowStream extends EventEmitter {
   }
 }
 function mysql(options = {}) {
-  const calls = { sql: [], destroyed: 0, kills: [], controlClosed: 0, controlDestroyed: 0 };
+  const calls = { sql: [], pings: 0, destroyed: 0, kills: [], controlClosed: 0, controlDestroyed: 0 };
   const control = {
     query: async (sql) => { calls.kills.push(sql); return options.kill?.(); },
     end: async () => { calls.controlClosed++; return options.controlEnd?.(); },
     destroy: () => { calls.controlDestroyed++; },
   };
-  const connection = {
+  const socket = { writable: true };
+  const connection = Object.assign(new EventEmitter(), {
     threadId: 17,
-    connection: { query(sql) { calls.sql.push(sql); return { stream: () => options.stream?.() ?? new RowStream() }; } },
-    destroy() { calls.destroyed++; }, end: async () => {},
-  };
-  const Session = loadSession('mysqlSession', 'MysqlSession', {
+    connection: { stream: socket, query(sql) { calls.sql.push(sql); return { stream: () => options.stream?.() ?? new RowStream() }; } },
+    ping: async () => { calls.pings++; return options.ping?.(); },
+    destroy() { calls.destroyed++; socket.destroyed = true; }, end: async () => {},
+  });
+  const { Session } = loadSession('mysqlSession', 'MysqlSession', {
     './mysqlConnect': { createMysqlConnection: () => options.openControl?.(control) ?? Promise.resolve(control) },
   });
-  return { session: new Session({}, '', connection, options.idleMs ?? 0), calls, control };
+  return { session: new Session({}, '', connection, options.idleMs ?? 0), calls, control, connection, socket };
 }
 function hive(options = {}) {
-  const calls = { sql: [], clientClosed: 0, operationClosed: 0, cancelled: 0, flushed: 0, fetches: 0 };
+  const calls = { sql: [], info: [], keepalive: [], clientClosed: 0, operationClosed: 0, cancelled: 0, flushed: 0, fetches: 0 };
   const operation = {
     setMaxRows() {},
-    status: async () => ({ operationState: thrift.TCLIService_types.TOperationState.FINISHED_STATE, hasResultSet: true }),
+    status: async () => options.status?.() ?? ({ operationState: thrift.TCLIService_types.TOperationState.FINISHED_STATE, hasResultSet: true }),
     fetch: async () => { calls.fetches++; await options.fetch?.(); },
     getSchema: () => ({ columns: [{ columnName: 'id', position: 0 }] }),
     getData: () => [{ columns: [{ i32Val: { values: [1, 2] } }] }],
@@ -98,12 +101,22 @@ function hive(options = {}) {
     cancel: async () => { calls.cancelled++; await options.cancel?.(); },
     close: async () => { calls.operationClosed++; await options.closeOperation?.(); },
   };
-  const Session = loadSession('hiveSession', 'HiveQuerySession');
-  const session = new Session({ close() { calls.clientClosed++; } }, {
+  const { Session, Transport } = loadSession('hiveSession', 'HiveQuerySession');
+  const client = new EventEmitter();
+  const socket = {
+    writable: true,
+    setKeepAlive(...args) { calls.keepalive.push(args); },
+    destroy() { this.destroyed = true; calls.clientClosed++; },
+  };
+  const thriftConnection = { connected: true, connection: socket };
+  const transport = new Transport(client, { isConnected: () => thriftConnection.connected, getConnection: () => thriftConnection });
+  transport.enableKeepalive();
+  const session = new Session(transport, {
+    getInfo: async (type) => { calls.info.push(type); return options.getInfo?.(); },
     executeStatement: async (sql) => { calls.sql.push(sql); return options.submit ? options.submit(operation) : operation; },
     close: async () => {},
   }, options.idleMs ?? 0);
-  return { session, operation, calls };
+  return { session, operation, calls, client, thriftConnection };
 }
 
 for (const asynchronous of [false, true]) {
@@ -274,9 +287,15 @@ for (const stage of ['submission', 'fetch']) {
     signal.cancel();
     await rejected;
     assert.equal(h.session.broken, true);
-    assert.ok(h.calls.clientClosed > 0);
+    if (stage === 'submission') {
+      await h.session.close();
+      assert.equal(h.calls.clientClosed, 0);
+    } else {
+      assert.ok(h.calls.clientClosed > 0);
+    }
     gate.resolve();
     await tick();
+    assert.ok(h.calls.clientClosed > 0);
     assert.equal(h.calls.operationClosed, 1);
     assert.equal(delivered, 0);
   });
@@ -306,3 +325,94 @@ for (const stage of ['reject', 'hang']) {
     assert.equal(h.calls.sql.length, 1);
   });
 }
+
+test('Hive rejects a disconnected Thrift connection before queuing ExecuteStatement', async () => {
+  const h = hive();
+  assert.deepEqual(h.calls.keepalive, [[true, 30_000]]);
+  h.thriftConnection.connected = false;
+  let submitted = false;
+  await assert.rejects(h.session.execute('SELECT 1', neverCancelled, sink(), () => { submitted = true; }),
+    (error) => error instanceof SessionUnavailableError && /TCP 连接已断开/.test(error.message));
+  assert.equal(submitted, false);
+  assert.equal(h.session.broken, true);
+  assert.deepEqual(h.calls.sql, []);
+});
+
+for (const [phase, event, reason] of [
+  ['submit', 'close', 'TCP 连接已关闭'],
+  ['status', 'timeout', 'TCP 连接超时'],
+  ['fetch', 'close', 'TCP 连接已关闭'],
+]) {
+  test(`Hive ${event} interrupts a pending ${phase} even with idle checking off`, async () => {
+    const started = deferred();
+    const h = hive({ [phase]: () => { started.resolve(); return new Promise(() => {}); } });
+    let submitted = 0;
+    const result = h.session.execute('SELECT 1', neverCancelled, sink(), () => { submitted++; });
+    const rejected = assert.rejects(bounded(result), new RegExp(reason));
+    await started.promise;
+    h.client.emit(event);
+    await rejected;
+    assert.equal(h.session.broken, true);
+    assert.equal(submitted, 1);
+    assert.equal(h.calls.clientClosed, 1);
+    assert.equal(h.calls.operationClosed, 0);
+    await assert.rejects(h.session.execute('SELECT 2', neverCancelled, sink()), SessionUnavailableError);
+  });
+}
+
+test('Hive submission timeout retires the session even when ExecuteStatement never settles', async () => {
+  const h = hive({ idleMs: 25, submit: () => new Promise(() => {}) });
+  let submitted = false;
+  await assert.rejects(bounded(h.session.execute('SELECT 1', neverCancelled, sink(), () => { submitted = true; })),
+    (error) => error instanceof idle.QueryIdleTimeoutError && /SQL 提交响应/.test(error.message));
+  assert.equal(submitted, true);
+  assert.equal(h.session.broken, true);
+  assert.equal(h.calls.clientClosed, 1);
+});
+
+for (const [factory, probeName, readProbes] of [
+  [hive, 'getInfo', (calls) => calls.info.length],
+  [mysql, 'ping', (calls) => calls.pings],
+]) {
+  test(`${factory.name} skips the ${probeName} probe for warm sessions and refreshes activity after reuse`, async () => {
+    const h = factory();
+    await h.session.execute('SELECT 1', neverCancelled, sink());
+    assert.equal(readProbes(h.calls), 0);
+    h.session.lastActivity -= 60_001;
+    await h.session.execute('SELECT 2', neverCancelled, sink());
+    await h.session.execute('SELECT 3', neverCancelled, sink());
+    assert.equal(readProbes(h.calls), 1);
+    if (factory === hive) assert.deepEqual(h.calls.info, [thrift.TCLIService_types.TGetInfoType.CLI_DBMS_NAME]);
+    assert.deepEqual(h.calls.sql, ['SELECT 1', 'SELECT 2', 'SELECT 3']);
+  });
+
+  test(`${factory.name} ${probeName} failure happens before SQL submission`, async () => {
+    const h = factory({ [probeName]: () => { throw new Error('expired session'); } });
+    h.session.lastActivity -= 60_001;
+    await assert.rejects(h.session.execute('USE other_db', neverCancelled, sink(), () => assert.fail('SQL submitted')),
+      (error) => error instanceof SessionUnavailableError && /expired session/.test(error.message));
+    assert.equal(readProbes(h.calls), 1);
+    assert.deepEqual(h.calls.sql, []);
+    assert.equal(h.session.broken, true);
+  });
+}
+
+test('a silent MySQL ping times out independently of the query idle guard', async () => {
+  const h = mysql({ ping: () => new Promise(() => {}) });
+  h.session.lastActivity -= 60_001;
+  await assert.rejects(bounded(h.session.execute('SELECT 1', neverCancelled, sink()), 6500),
+    (error) => error instanceof SessionUnavailableError && /探活在 4 秒内/.test(error.message));
+  assert.deepEqual(h.calls.sql, []);
+  assert.equal(h.calls.destroyed, 1);
+});
+
+test('cancelling a pending Hive probe never submits SQL', async () => {
+  const h = hive({ getInfo: () => new Promise(() => {}) });
+  h.session.lastActivity -= 60_001;
+  const signal = cancellation();
+  const query = h.session.execute('SELECT 1', signal, sink(), () => assert.fail('SQL submitted'));
+  signal.cancel();
+  await assert.rejects(bounded(query), QueryCancelledError);
+  assert.deepEqual(h.calls.sql, []);
+  assert.equal(h.session.broken, true);
+});

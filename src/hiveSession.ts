@@ -1,4 +1,4 @@
-import { createConnection } from 'node:net';
+import { createConnection, type Socket } from 'node:net';
 import { HiveClient, auth, connections, thrift } from 'hive-driver';
 import { isConnectionFailure } from './connectionDiagnostics';
 import type { ConnectionProfile } from './connectionSecurity';
@@ -16,7 +16,11 @@ import {
 } from './idleGuard';
 import {
   QueryCancelledError,
+  SESSION_PROBE_IDLE_MS,
+  SessionUnavailableError,
+  TCP_KEEPALIVE_DELAY_MS,
   neverCancelled,
+  probeSession,
   type CancelSignal,
   type QuerySession,
   type QuerySummary,
@@ -191,11 +195,8 @@ export async function openHiveSession(
   await probeTcpReachable(profile.host, profile.port);
 
   const client = new HiveClient(TCLIService, TCLIService_types);
-  // EventEmitter turns an unhandled 'error' into a thrown exception, which in
-  // an extension host means a crash. Keep it from ever escaping, and replay it
-  // on the next statement so failures are still visible.
-  const relay: { target?: (error: unknown) => void } = {};
-  client.on('error', (error: unknown) => relay.target?.(error));
+  const provider = new connections.TcpConnection();
+  const transport = new HiveTransport(client, provider);
 
   const authProvider =
     profile.hiveAuth === 'nosasl'
@@ -213,19 +214,19 @@ export async function openHiveSession(
     await withTimeout(
       client.connect(
         { host: profile.host, port: profile.port },
-        new connections.TcpConnection(),
+        provider,
         authProvider,
       ),
-      () => closeClient(client),
+      () => transport.disconnect(),
     );
+    transport.enableKeepalive();
     const handle = await withTimeout(
-      openSessionWithFallback(client, profile, password),
-      () => closeClient(client),
+      transport.race(openSessionWithFallback(client, profile, password)),
+      () => transport.disconnect(),
     );
     inHandshake = false;
 
-    const session = new HiveQuerySession(client, handle, idleTimeoutMs);
-    relay.target = (error) => session.noteTransportError(error);
+    const session = new HiveQuerySession(transport, handle, idleTimeoutMs);
 
     // HiveServer2 has no "default database" connection option, so the chosen
     // database is selected with USE on the fresh session, which is also what
@@ -239,7 +240,7 @@ export async function openHiveSession(
     }
     return session;
   } catch (error) {
-    closeClient(client);
+    transport.disconnect();
     const base = toHiveError(error);
     throw inHandshake ? describeHandshakeFailure(profile, base) : base;
   }
@@ -385,11 +386,61 @@ function withTimeout<T>(action: Promise<T>, onTimeout: () => void): Promise<T> {
   });
 }
 
-function closeClient(client: HiveClientInstance): void {
-  try {
-    client.close();
-  } catch {
-    // Closing an already-dead socket is not worth surfacing.
+class HiveTransport {
+  private readonly loss = new AbortController();
+
+  public constructor(
+    client: HiveClientInstance,
+    private readonly provider: InstanceType<typeof connections.TcpConnection>,
+  ) {
+    client.on('error', (error: unknown) => this.disconnect(toHiveError(error)));
+    client.on('close', () => this.disconnect(new Error('Spark Thrift TCP 连接已关闭。')));
+    client.on('timeout', () => this.disconnect(new Error('Spark Thrift TCP 连接超时。')));
+  }
+
+  private get socket(): Socket | undefined {
+    return (this.provider.getConnection() as { connection: Socket } | undefined)?.connection;
+  }
+
+  public get failure(): Error | undefined {
+    return this.loss.signal.reason as Error | undefined;
+  }
+
+  public get connected(): boolean {
+    const socket = this.socket;
+    return this.provider.isConnected() && !!socket && !socket.destroyed && !socket.readableEnded && socket.writable;
+  }
+
+  public enableKeepalive(): void {
+    this.socket?.setKeepAlive(true, TCP_KEEPALIVE_DELAY_MS);
+    if (this.failure) this.socket?.destroy();
+    this.check();
+  }
+
+  public check(): void {
+    if (!this.connected) this.disconnect(new Error('Spark Thrift TCP 连接已断开。'));
+    if (this.failure) throw this.failure;
+  }
+
+  public disconnect(error = new Error('Spark Thrift 连接已关闭。')): void {
+    if (this.failure) return;
+    this.loss.abort(error);
+    this.socket?.destroy();
+  }
+
+  public async race<T>(action: Promise<T>): Promise<T> {
+    const signal = this.loss.signal;
+    let onLoss!: () => void;
+    const disconnected = new Promise<never>((_resolve, reject) => {
+      onLoss = () => reject(this.failure);
+      if (signal.aborted) onLoss();
+      else signal.addEventListener('abort', onLoss, { once: true });
+    });
+    try {
+      return await Promise.race([disconnected, action]);
+    } finally {
+      signal.removeEventListener('abort', onLoss);
+    }
   }
 }
 
@@ -404,30 +455,31 @@ function delay(ms: number): Promise<void> {
 }
 
 class HiveQuerySession implements QuerySession {
-  private invalid = false;
   private closed = false;
-  private transportError: Error | undefined;
+  private lastActivity = Date.now();
+  private submissionCleanup?: Promise<void>;
 
   public constructor(
-    private readonly client: HiveClientInstance,
+    private readonly transport: HiveTransport,
     private readonly session: HiveSessionHandle,
     private readonly idleTimeoutMs: number,
   ) {}
 
   public get broken(): boolean {
-    return this.invalid || this.closed;
+    return this.closed || !!this.submissionCleanup || !!this.transport.failure || !this.transport.connected;
   }
 
-  /** Called by the client's 'error' event, which fires outside any await. */
-  public noteTransportError(error: unknown): void {
-    this.invalid = true;
-    this.transportError ??= toHiveError(error);
-  }
-
-  public async execute(sql: string, signal: CancelSignal, sink: RowSink): Promise<QuerySummary> {
+  public async execute(
+    sql: string, signal: CancelSignal, sink: RowSink, onSubmitted?: () => void,
+  ): Promise<QuerySummary> {
     if (signal.requested) throw new QueryCancelledError();
-    this.throwPendingTransportError();
-    if (this.broken) throw new Error('会话已失效，请重新连接。');
+    this.checkBeforeSubmission();
+    if (Date.now() - this.lastActivity >= SESSION_PROBE_IDLE_MS) {
+      await probeSession(signal, () => this.transport.race(
+        this.session.getInfo(TCLIService_types.TGetInfoType.CLI_DBMS_NAME),
+      ), () => this.transport.disconnect());
+      this.lastActivity = Date.now();
+    }
 
     let cancelled = false;
     let finished = false;
@@ -437,12 +489,7 @@ class HiveQuerySession implements QuerySession {
     let drained: Promise<{ count: number } | { error: unknown }> | undefined;
     let pendingSink: Promise<void> | undefined;
     let sinkFailure: { error: unknown } | undefined;
-    const invalidate = (): void => {
-      this.invalid = true;
-      closeClient(this.client);
-    };
-    // Starts at the request, including submission/fetch with idle disabled.
-    // Local sink IO is awaited separately; abandoned network requests are not.
+    const invalidate = (): void => this.transport.disconnect();
     const cancellation = createIdleGuard(CANCEL_CLEANUP_TIMEOUT_MS, invalidate);
     const idle = createIdleGuard(this.idleTimeoutMs, invalidate);
     let announceCancel: (() => void) | undefined;
@@ -452,7 +499,7 @@ class HiveQuerySession implements QuerySession {
     const cancelOperation = (): void => {
       if (!operation || cancelRequest) return;
       const current = operation;
-      cancelRequest = Promise.resolve().then(() => current.cancel()).then(
+      cancelRequest = this.run(() => current.cancel()).then(
         () => undefined,
         invalidate,
       );
@@ -498,34 +545,39 @@ class HiveQuerySession implements QuerySession {
     };
     try {
       if (cancelled) throw new QueryCancelledError();
-      const submitting = this.run(() =>
-        this.session.executeStatement(sql, { runAsync: true }),
-      ).then((value) => {
-        if (finished || this.broken) {
-          // The submission lost its race. Its client must remain retired, and
-          // a late handle is released without delivering any rows.
-          void this.closeOperation(value);
-        } else {
-          operation = value;
-          Object.assign(summary, hiveResultMetadata(value));
-          if (cancelled) cancelOperation();
+      this.checkBeforeSubmission();
+      const submitting = this.session.executeStatement(sql, { runAsync: true });
+      onSubmitted?.();
+      const submissionTimeout = new QueryIdleTimeoutError(this.idleTimeoutMs, 'submission');
+      const submissionGuard = createRequestGuard(this.idleTimeoutMs,
+        () => this.transport.disconnect(submissionTimeout), cancelledSignal);
+      try {
+        const outcome = await this.transport.race(submissionGuard.run(submitting));
+        if (outcome.kind === 'stalled') throw submissionTimeout;
+        if (outcome.kind === 'failed') throw outcome.error;
+        if (outcome.kind === 'cancelled') {
+          const cleanup = this.transport.race(submitting)
+            .then((lateOperation) => this.closeOperation(lateOperation));
+          this.submissionCleanup = settleWithin(cleanup, CANCEL_CLEANUP_TIMEOUT_MS, invalidate).finally(invalidate);
+          throw new QueryCancelledError();
         }
-        return value;
-      });
-      const submitted = await Promise.race([
-        submitting,
-        cancellation.whenExpired.then(() => undefined),
-      ]);
-      if (!submitted) throw new QueryCancelledError();
-      if (!operation) {
-        this.throwPendingTransportError();
-        throw new Error('会话已失效，请重新连接。');
+        operation = outcome.value;
+        this.lastActivity = Date.now();
+        Object.assign(summary, hiveResultMetadata(operation));
+      } finally {
+        submissionGuard.dispose();
       }
       operation.setMaxRows(FETCH_ROWS);
-      if (cancelled) throw new QueryCancelledError();
-      await this.pollUntilFinished(operation, () => cancelled, cancelledSignal,
+      if (cancelled) {
+        cancelOperation();
+        throw new QueryCancelledError();
+      }
+      await this.transport.race(this.pollUntilFinished(operation, () => cancelled || finished, cancelledSignal,
         (request) => { statusRequest = request.catch(() => undefined); },
-        (status) => { Object.assign(summary, hiveResultMetadata(operation!, status)); });
+        (status) => {
+          this.lastActivity = Date.now();
+          Object.assign(summary, hiveResultMetadata(operation!, status));
+        }));
       if (cancelled && signal.reason !== 'limit') {
         throw new QueryCancelledError();
       }
@@ -538,7 +590,10 @@ class HiveQuerySession implements QuerySession {
       // fetch going quiet is evidence of a dead socket, not of slow work.
       idle.noteActivity();
       const drain = this.run(() =>
-        drainHiveRows(operation!, guardedSink, () => cancelled || finished || this.broken, () => idle.noteActivity(),
+        drainHiveRows(operation!, guardedSink, () => cancelled || finished || this.broken, () => {
+          this.lastActivity = Date.now();
+          idle.noteActivity();
+        },
           (waiting) => waiting ? idle.pause() : idle.noteActivity()),
       );
       // Same reason as the MySQL path: a transport that dies without an error
@@ -549,11 +604,11 @@ class HiveQuerySession implements QuerySession {
         (count) => ({ count }),
         (error: unknown) => ({ error }),
       );
-      const outcome = await Promise.race([
+      const outcome = await this.transport.race(Promise.race([
         drained,
         idle.whenExpired.then(() => 'expired' as const),
         cancelledSignal.then(() => 'cancelled' as const),
-      ]);
+      ]));
       if (outcome === 'expired') {
         throw new QueryIdleTimeoutError(this.idleTimeoutMs);
       }
@@ -572,12 +627,11 @@ class HiveQuerySession implements QuerySession {
       // symptom of the teardown, and a dead transport is what the user needs to
       // hear about.
       if (idle.expired) {
-        this.invalid = true;
         throw new QueryIdleTimeoutError(this.idleTimeoutMs);
       }
-      if (isConnectionFailure(error)) {
-        this.invalid = true;
-      }
+      const failure = error instanceof QueryCancelledError || error instanceof QueryIdleTimeoutError
+        || error instanceof SessionUnavailableError ? error : toHiveError(error);
+      if (isConnectionFailure(failure)) this.transport.disconnect(failure);
       if (cancelled) {
         // A limit stop interrupts the operation on purpose. Closing it (in the
         // finally block) also releases the result the server had already
@@ -593,9 +647,10 @@ class HiveQuerySession implements QuerySession {
           throw new QueryCancelledError();
         }
       }
-      throw error;
+      throw failure;
     } finally {
       finished = true;
+      announceCancel?.();
       idle.dispose();
       subscription.dispose();
       // Closing the operation is a round trip as well, and a transport that went
@@ -613,9 +668,10 @@ class HiveQuerySession implements QuerySession {
           if (cancelled) {
             // Reuse requires acknowledgements for requests already sent, not
             // merely a close reply while an older fetch/status is still lost.
-            const cleanup = this.broken ? closing
-              : Promise.all([cancelRequest, statusRequest, drained, closing]);
-            await Promise.race([cleanup, cancellation.whenExpired]);
+            if (!this.broken) {
+              const cleanup = Promise.all([cancelRequest, statusRequest, drained, closing]);
+              await this.transport.race(Promise.race([cleanup, cancellation.whenExpired])).catch(() => undefined);
+            }
           } else {
             await closing;
           }
@@ -627,11 +683,9 @@ class HiveQuerySession implements QuerySession {
   }
 
   private async closeOperation(operation: HiveOperation, timeoutMs = CLOSE_TIMEOUT_MS): Promise<void> {
-    const invalidate = (): void => {
-      this.invalid = true;
-      closeClient(this.client);
-    };
-    await settleWithin(Promise.resolve().then(() => operation.close()).catch(invalidate),
+    if (!this.transport.connected || this.transport.failure) return;
+    const invalidate = (): void => this.transport.disconnect();
+    await settleWithin(this.transport.race(this.run(() => operation.close())).catch(invalidate),
       timeoutMs, invalidate);
   }
 
@@ -640,30 +694,34 @@ class HiveQuerySession implements QuerySession {
       return;
     }
     this.closed = true;
-    this.invalid = true;
+    if (this.submissionCleanup) return;
     // closeSession is a round trip, and a transport that went half-open never
     // answers it. closeClient is what actually releases the socket, so it has
     // to run either way -- otherwise a dead connection keeps the caller's
     // finally block waiting and the progress notification spinning.
-    await settleWithin(this.session.close(), CLOSE_TIMEOUT_MS, () => closeClient(this.client));
-    closeClient(this.client);
+    if (this.transport.connected && !this.transport.failure) {
+      await settleWithin(this.transport.race(this.run(() => this.session.close())),
+        CLOSE_TIMEOUT_MS, () => this.transport.disconnect());
+    }
+    this.transport.disconnect();
   }
 
-  private throwPendingTransportError(): void {
-    const pending = this.transportError;
-    if (pending) {
-      this.transportError = undefined;
-      throw pending;
+  private checkBeforeSubmission(): void {
+    try {
+      this.transport.check();
+    } catch (error) {
+      throw new SessionUnavailableError(error);
     }
+    if (this.broken) throw new SessionUnavailableError();
   }
 
   // Converts the driver's non-Error throwables into real Errors so the shared
   // diagnostics layer can read a message instead of "[object Object]".
   private async run<T>(action: () => Promise<T>): Promise<T> {
     try {
+      this.transport.check();
       return await action();
     } catch (error) {
-      this.invalid ||= isConnectionFailure(error);
       throw toHiveError(error);
     }
   }
@@ -694,10 +752,7 @@ class HiveQuerySession implements QuerySession {
     // seconds in -- which is why the default is minutes rather than seconds.
     const guard = createRequestGuard(
       this.idleTimeoutMs,
-      () => {
-        this.invalid = true;
-        closeClient(this.client);
-      },
+      () => this.transport.disconnect(new QueryIdleTimeoutError(this.idleTimeoutMs, 'status')),
       cancelled,
     );
 

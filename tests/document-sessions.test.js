@@ -1,6 +1,35 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { DocumentSessions, SessionExpiredError } = require('../out/documentSessions');
+const { neverCancelled, SessionUnavailableError } = require('../out/querySession');
+const { isSessionReadOnly } = require('../out/sessionSql');
+
+test('read-only classification handles comments, quotes, CTEs and ordinary plans', () => {
+  for (const sql of [
+    '\n-- heading\r\n# notes\n/* comment */ SELECT COUNT(*) FROM items;',
+    "SELECT 'a; INTO @v := 1', `into`, @existing_var FROM items /* ignored */;",
+    'WITH RECURSIVE items(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM items WHERE id < 2), tail AS (SELECT id FROM items) SELECT id FROM tail;',
+    'EXPLAIN FORMATTED\nWITH items(id) AS (SELECT 1) SELECT * FROM items',
+    'SHOW CREATE TABLE items', 'DESCRIBE EXTENDED items', 'DESC items',
+  ]) assert.equal(isSessionReadOnly(sql), true, sql);
+});
+
+test('read-only classification rejects writes, side effects and ambiguous SQL', () => {
+  for (const sql of [
+    '', '-- SELECT 1', 'SELECT', 'SELECT 1; SET @n = 1',
+    'USE sales', 'SET @n = 1', 'CREATE TABLE t (n INT)', 'DROP TABLE t', 'ALTER TABLE t ADD n INT',
+    'INSERT INTO t VALUES (1)', 'UPDATE t SET n = 1', 'DELETE FROM t', 'CACHE TABLE t', 'RESET',
+    'ADD JAR example.jar', 'LOAD DATA INPATH \'x\' INTO TABLE t', 'CALL prepare()',
+    'WITH items AS (SELECT 1) DELETE FROM items', 'WITH items AS (SELECT 1) INSERT INTO t SELECT * FROM items',
+    'SELECT n INTO @n FROM t', "SELECT * FROM t INTO OUTFILE '/example'", 'SELECT IF(1, @n := 1, 0)',
+    'SELECT LAST_INSERT_ID(99)', "SELECT GET_LOCK('key', 1)", 'SELECT my_function()', 'SELECT db.ABS(1)',
+    'SELECT `side_effect`()', 'SELECT NEXT VALUE FOR sequence', 'SELECT n FROM t FOR UPDATE',
+    'SELECT * FROM t FOR SHARE', 'SELECT * FROM t LOCK IN SHARE MODE', 'EXPLAIN ANALYZE SELECT 1',
+    'DESC ANALYZE SELECT 1', 'SELECT SQL_CALC_FOUND_ROWS * FROM t LIMIT 1',
+    'SELECT 1 /*! INTO @n */', '/*M! SET @n=1 */ SELECT 1', '/* outer /* inner */ outer */ SELECT 1',
+    "SELECT 'unterminated", 'SELECT 1 /* unterminated', 'SELECT (1',
+  ]) assert.equal(isSessionReadOnly(sql), false, sql);
+});
 
 function deferred() {
   let resolve;
@@ -9,7 +38,14 @@ function deferred() {
 }
 
 function session() {
-  return { broken: false, closed: 0, async close() { this.closed += 1; } };
+  return {
+    broken: false, closed: 0,
+    async close() { this.closed += 1; },
+    async execute(_sql, _signal, _sink, submitted) {
+      if (this.broken) throw new SessionUnavailableError();
+      submitted();
+    },
+  };
 }
 
 async function opened(registry, document, profile, connection = session()) {
@@ -49,10 +85,10 @@ test('a snapshot expires on the next statement, including failed or explain requ
   const entry = await opened(registry, 'file1', 'A');
   const op = registry.begin('file1', () => {});
   op.profileId = 'A';
-  registry.startStatement(op, entry);
+  await registry.execute(op, entry, 'SELECT 1', neverCancelled, {});
   const snapshot = registry.snapshot(entry);
   assert.equal(registry.validate(snapshot), entry);
-  registry.startStatement(op, entry);
+  await registry.execute(op, entry, 'EXPLAIN SELECT 1', neverCancelled, {});
   assert.throws(() => registry.validate(snapshot), SessionExpiredError);
   op.finish();
 });
@@ -64,7 +100,7 @@ test('executing on another source does not change the original source snapshot',
   const b = await opened(registry, 'file1', 'B');
   const op = registry.begin('file1', () => {});
   op.profileId = 'B';
-  registry.startStatement(op, b);
+  await registry.execute(op, b, 'SELECT 1', neverCancelled, {});
   assert.equal(registry.validate(snapshot), a);
   op.finish();
 });

@@ -1,4 +1,5 @@
 import type mysql from 'mysql2/promise';
+import type { Duplex } from 'node:stream';
 import type { ConnectionProfile } from './connectionSecurity';
 import { isConnectionFailure } from './connectionDiagnostics';
 import { createMysqlConnection } from './mysqlConnect';
@@ -6,6 +7,9 @@ import { QueryIdleTimeoutError, createIdleGuard, settleWithin } from './idleGuar
 import { columnNamesFromFields, type Row } from './queryResults';
 import {
   QueryCancelledError,
+  SESSION_PROBE_IDLE_MS,
+  SessionUnavailableError,
+  probeSession,
   type CancelSignal,
   type QuerySession,
   type QuerySummary,
@@ -46,6 +50,7 @@ export interface MysqlRowStream extends AsyncIterable<unknown> {
 
 interface RawMysqlConnection {
   query(sql: string): { stream(): MysqlRowStream };
+  stream: Duplex;
 }
 
 export function rawConnectionOf(connection: mysql.Connection): RawMysqlConnection {
@@ -127,21 +132,32 @@ function affectedRowCount(header: unknown): number | null {
 class MysqlSession implements QuerySession {
   private invalid = false;
   private closed = false;
+  private lastActivity = Date.now();
+  private transportError?: Error;
 
   public constructor(
     private readonly profile: ConnectionProfile,
     private readonly password: string,
     private readonly connection: mysql.Connection,
     private readonly idleTimeoutMs: number,
-  ) {}
-
-  public get broken(): boolean {
-    return this.invalid || this.closed;
+  ) {
+    connection.on('error', (error: Error) => { this.transportError ??= error; });
   }
 
-  public async execute(sql: string, signal: CancelSignal, sink: RowSink): Promise<QuerySummary> {
+  public get broken(): boolean {
+    const socket = rawConnectionOf(this.connection).stream;
+    return this.invalid || this.closed || !!this.transportError || socket.destroyed || socket.readableEnded || !socket.writable;
+  }
+
+  public async execute(
+    sql: string, signal: CancelSignal, sink: RowSink, onSubmitted?: () => void,
+  ): Promise<QuerySummary> {
     if (signal.requested) throw new QueryCancelledError();
-    if (this.broken) throw new Error('会话已失效，请重新连接。');
+    if (this.broken) throw new SessionUnavailableError(this.transportError);
+    if (Date.now() - this.lastActivity >= SESSION_PROBE_IDLE_MS) {
+      await probeSession(signal, () => this.connection.ping(), () => this.destroy());
+      this.lastActivity = Date.now();
+    }
     let cancelled = false;
     let settled = false;
     let killSent = false;
@@ -191,6 +207,12 @@ class MysqlSession implements QuerySession {
     const subscription = signal.onRequest(cancel);
     if (signal.requested) cancel();
 
+    let onTransportError!: (error: Error) => void;
+    const disconnected = new Promise<{ error: Error }>((resolve) => {
+      onTransportError = (error) => resolve({ error });
+    });
+    this.connection.on('error', onTransportError);
+
     // Owned by the caller so the counts survive an interrupted read.
     const summary: QuerySummary = { hasResultSet: false, rowsRead: 0, affectedRows: null };
     let sinkFailure: { error: unknown } | undefined;
@@ -210,7 +232,9 @@ class MysqlSession implements QuerySession {
       onColumns: (columns) => {
         if (!cancelled && !settled && !this.broken) sink.onColumns(columns);
       },
-      onAffectedRows: (count) => sink.onAffectedRows(count),
+      onAffectedRows: (count) => {
+        if (!settled && !this.broken) sink.onAffectedRows(count);
+      },
       onRow: (row) => {
         try {
           const pending = sink.onRow(row);
@@ -226,7 +250,10 @@ class MysqlSession implements QuerySession {
 
     try {
       if (cancelled) throw new QueryCancelledError();
-      const stream = rawConnectionOf(this.connection).query(sql).stream();
+      if (this.broken) throw new SessionUnavailableError(this.transportError);
+      const query = rawConnectionOf(this.connection).query(sql);
+      onSubmitted?.();
+      const stream = query.stream();
       const read = consumeMysqlStream(stream, guardedSink, () => cancelled || settled || this.broken, summary, () =>
         idle.noteActivity(), (waiting) => waiting ? idle.pause() : idle.noteActivity(),
       );
@@ -244,6 +271,7 @@ class MysqlSession implements QuerySession {
         idle.whenExpired.then(() => 'expired' as const),
         fallback.then(() => 'cancelled' as const),
         sinkFailed.then(() => 'sink-failed' as const),
+        disconnected,
       ]);
       // Network waits may be abandoned; an already-started local disk write
       // must finish before the caller can clean its output up.
@@ -255,6 +283,7 @@ class MysqlSession implements QuerySession {
       if (typeof outcome === 'object') {
         throw outcome.error;
       }
+      if (outcome === 'read') this.lastActivity = Date.now();
       if (cancelled && signal.reason !== 'limit') {
         throw new QueryCancelledError();
       }
@@ -291,6 +320,7 @@ class MysqlSession implements QuerySession {
       settled = true;
       idle.dispose();
       subscription.dispose();
+      this.connection.removeListener('error', onTransportError);
       try {
         // Fence a KILL that has not been sent yet. Once sent, it must be
         // acknowledged before this connection can run another statement, or
@@ -309,14 +339,23 @@ class MysqlSession implements QuerySession {
     if (this.closed) {
       return;
     }
+    const wasBroken = this.broken;
     this.closed = true;
-    this.invalid = true;
+    if (wasBroken) {
+      this.destroy();
+      return;
+    }
     // `end()` waits for the server to acknowledge the goodbye, and a connection
     // that went half-open never sends one. Without a deadline the caller's
     // finally block -- and with it the progress notification and the "this file
     // is running" flag -- would hang here even after the read itself was
     // abandoned. Past the deadline the socket is of no use to anyone.
     await settleWithin(this.connection.end(), CLOSE_TIMEOUT_MS, () => this.connection.destroy());
+  }
+
+  private destroy(): void {
+    this.invalid = true;
+    if (!rawConnectionOf(this.connection).stream.destroyed) this.connection.destroy();
   }
 
   // A short-lived second connection used to KILL the running statement without

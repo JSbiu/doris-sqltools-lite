@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
+const { EventEmitter } = require('node:events');
 const { thrift } = require('hive-driver');
 const { default: HiveOperation } = require('hive-driver/dist/HiveOperation');
 
@@ -14,11 +15,11 @@ const { neverCancelled, QueryCancelledError } = require('../out/querySession.js'
 // fake Thrift backend; no network connection or production-only export needed.
 const filename = path.resolve(__dirname, '../out/hiveSession.js');
 const sessionModule = { exports: {} };
-vm.runInNewContext(fs.readFileSync(filename, 'utf8') + '\nmodule.exports.Session = HiveQuerySession;', {
+vm.runInNewContext(fs.readFileSync(filename, 'utf8') + '\nmodule.exports.Session = HiveQuerySession; module.exports.Transport = HiveTransport;', {
   module: sessionModule, exports: sessionModule.exports, require: createRequire(filename),
-  Buffer, setTimeout, clearTimeout,
+  Buffer, setTimeout, clearTimeout, AbortController,
 });
-const HiveQuerySession = sessionModule.exports.Session;
+const { Session: HiveQuerySession, Transport: HiveTransport } = sessionModule.exports;
 
 test('keeps the errno when converting a non-Error throwable', () => {
   // Some layers re-throw a socket failure as a plain object rather than an Error.
@@ -139,7 +140,9 @@ function fakeSession({ handle = {}, statuses = [{}], values = [] } = {}) {
     operationType: types.TOperationType.EXECUTE_STATEMENT,
     hasResultSet: true, ...handle,
   }), types);
-  const session = new HiveQuerySession({ close() {} }, {
+  const socket = { writable: true, destroy() { this.destroyed = true; } };
+  const transport = new HiveTransport(new EventEmitter(), { isConnected: () => true, getConnection: () => ({ connection: socket }) });
+  const session = new HiveQuerySession(transport, {
     executeStatement: async () => operation,
   }, 0);
   return { session, calls };

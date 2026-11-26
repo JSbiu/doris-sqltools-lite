@@ -6,6 +6,7 @@ const { createRequire } = require('node:module');
 const test = require('node:test');
 const os = require('node:os');
 const { DocumentSessions } = require('../out/documentSessions');
+const { SessionUnavailableError } = require('../out/querySession');
 
 // Exercise the real runner with fake database sessions: no network or VS Code
 // host is needed, and a mistakenly executed original SQL is observable here.
@@ -116,7 +117,8 @@ function harness(sql, options = {}) {
   hooks.ResultPanel.openError = (error) => calls.errors.push(error);
   const makeSession = (id) => ({
     broken: false, close: async () => { calls.closed.push(id); },
-    execute: async (statement, signal, sink) => {
+    execute: async (statement, signal, sink, submitted) => {
+      submitted();
       calls.executed.push(statement);
       if (options.batchMode) {
         sink.onAffectedRows(options.affectedRows ?? null);
@@ -281,10 +283,10 @@ test('switching A → B → A preserves both sessions and their separate state',
   const sql = '-- @connection: Spark数仓\nUSE analytics;\n-- @connection: MySQL业务库\nSELECT 1;\n-- @connection: Spark数仓\nSELECT 2;';
   const h = harness(sql);
   const original = h.session.execute;
-  h.session.execute = async (statement, signal, sink) => {
+  h.session.execute = async (statement, signal, sink, submitted) => {
     if (/^USE/.test(statement)) h.session.database = 'analytics';
     else assert.equal(h.session.database, 'analytics');
-    return original(statement, signal, sink);
+    return original(statement, signal, sink, submitted);
   };
   await h.run();
   h.editor.selection.start = h.editor.selection.end = sql.indexOf('SELECT 1');
@@ -316,6 +318,95 @@ test('executing EXPLAIN on the same source expires the old rerun without opening
   await assert.rejects(panel.export('tsv'), /会话已失效或执行过其他语句/);
   assert.equal(h.calls.executed.length, 2);
   assert.equal(h.calls.saveDialogs, undefined);
+  assert.equal(h.calls.writes.length, 0);
+});
+
+function failBeforeSend(session) {
+  session.execute = async () => {
+    session.broken = true;
+    throw new SessionUnavailableError(new Error('连接探活失败'));
+  };
+}
+
+for (const action of ['query', 'plan', 'output']) {
+  test(`${action} reconnects once when a clean reused session fails before submission`, async (t) => {
+    const directory = action === 'output' ? exportDirectory(t) : undefined;
+    const sql = '-- @connection: Spark数仓\n' + (directory ? '-- @output: result.tsv\n' : '') + 'SELECT 1;';
+    const h = harness(sql, directory ? { sourceFile: path.join(directory, 'source.sql') } : {});
+    h.profiles[0].database = 'default_db';
+    const old = await h.seed();
+    const execute = h.session.execute;
+    failBeforeSend(h.session);
+    h.profileSessions.set('spark', { broken: false, close: async () => {}, execute });
+    await h.run(action === 'plan');
+    assert.deepEqual(h.calls.opened, ['spark']);
+    assert.deepEqual(h.calls.closed, ['spark']);
+    assert.equal(h.calls.executed.length, 1);
+    assert.equal(h.calls.feedback.value.submitted, true);
+    assert.equal(h.calls.feedback.value.status, 'success');
+    assert.ok(h.calls.progress.includes('原会话已断开，正在重新连接…'));
+    assert.equal(old.valid, false);
+    if (directory) assert.ok(fs.existsSync(path.join(directory, 'result.tsv')));
+  });
+}
+
+test('recovery never sends SQL on a replacement that also fails before submission', async () => {
+  const h = harness('-- @connection: Spark数仓\nSELECT 1;');
+  await h.seed();
+  failBeforeSend(h.session);
+  const replacement = { broken: false, close: async () => {} };
+  failBeforeSend(replacement);
+  h.profileSessions.set('spark', replacement);
+  await h.run();
+  assert.deepEqual(h.calls.opened, ['spark']);
+  assert.deepEqual(h.calls.executed, []);
+  assert.equal(h.calls.feedback.value.submitted, false);
+});
+
+test('a previously dispatched state change blocks recovery, even if the state change returned an error', async () => {
+  const sql = '-- @connection: Spark数仓\nSET spark.test=true;\nSELECT 2;';
+  const h = harness(sql, { offset: sql.indexOf('SET') });
+  await h.seed();
+  h.session.execute = async (_sql, _signal, _sink, submitted) => {
+    submitted();
+    throw new Error('server rejected SET');
+  };
+  await h.run();
+  h.editor.selection.start = h.editor.selection.end = sql.indexOf('SELECT');
+  failBeforeSend(h.session);
+  await h.run();
+  assert.deepEqual(h.calls.opened, []);
+  assert.deepEqual(h.calls.closed, ['spark']);
+  assert.equal(h.calls.feedback.value.status, 'failed');
+  assert.equal(h.calls.feedback.value.submitted, false);
+  assert.equal(h.calls.feedback.value.needsReview, false);
+  assert.match(h.calls.errors.at(-1).message, /会话状态已丢失.*USE、SET.*未自动重试/);
+});
+
+test('a clean session is never replaced after SQL dispatch, even on connection loss', async () => {
+  const h = harness('-- @connection: Spark数仓\nSELECT 1;');
+  await h.seed();
+  h.session.execute = async (_sql, _signal, _sink, submitted) => {
+    submitted();
+    h.session.broken = true;
+    throw new Error('connection is closed');
+  };
+  await h.run();
+  assert.deepEqual(h.calls.opened, []);
+  assert.deepEqual(h.calls.closed, ['spark']);
+  assert.equal(h.calls.feedback.value.submitted, true);
+  assert.equal(h.calls.feedback.value.needsReview, true);
+});
+
+test('a failed preflight on a truncated result rerun does not reconnect or submit SQL', async () => {
+  const h = harness('-- @connection: Spark数仓\nSELECT 1;', { rowCount: 3, target: memoryTarget });
+  await h.run();
+  failBeforeSend(h.session);
+  await assert.rejects(h.panelFor().export('tsv'), /SQL 尚未发送/);
+  assert.deepEqual(h.calls.opened, ['spark']);
+  assert.deepEqual(h.calls.closed, ['spark']);
+  assert.equal(h.calls.executed.length, 1);
+  assert.equal(h.calls.feedback.value.submitted, false);
   assert.equal(h.calls.writes.length, 0);
 });
 
@@ -356,7 +447,8 @@ test('cancelling an export retains a healthy session; closing the file cancels t
     const h = harness('-- @connection: Spark数仓\nSELECT 1;', { rowCount: 3, target: memoryTarget });
     await h.run();
     const started = deferred();
-    h.session.execute = async (_sql, signal) => {
+    h.session.execute = async (_sql, signal, _sink, submitted) => {
+      submitted();
       started.resolve();
       await new Promise((resolve) => signal.onRequest(resolve));
       const { QueryCancelledError } = require('../out/querySession');
@@ -396,7 +488,10 @@ test('a database failure under the default export directory is not retried as a 
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const h = harness('-- @connection: Spark数仓\nSELECT 1;', { rowCount: 3, target: memoryTarget, settings: { exportDirectory: directory } });
   await h.run();
-  h.session.execute = async () => { throw new Error('test database failure'); };
+  h.session.execute = async (_sql, _signal, _sink, submitted) => {
+    submitted();
+    throw new Error('test database failure');
+  };
   await assert.rejects(h.panelFor().export('tsv'), /test database failure/);
   assert.equal(h.calls.saveDialogs, undefined);
   assert.deepEqual(fs.readdirSync(directory), []);
@@ -492,7 +587,8 @@ test('writes and multi-statement parameter expansion cannot execute through dire
 test('database failure after streaming rows cleans partial output and never retries at another path', async (t) => {
   const directory = exportDirectory(t);
   const h = harness('-- @connection: Spark数仓\nSELECT 1;', { settings: { exportDirectory: directory } });
-  h.session.execute = async (sql, _signal, sink) => {
+  h.session.execute = async (sql, _signal, sink, submitted) => {
+    submitted();
     h.calls.executed.push(sql);
     sink.onColumns(['id']);
     await sink.onRow({ id: 1 });
@@ -510,7 +606,8 @@ test('file close cancels direct export, waits for cleanup and releases its sessi
   const directory = exportDirectory(t);
   const h = harness('-- @connection: Spark数仓\n-- @output: orders.tsv\nSELECT 1;', { sourceFile: path.join(directory, 'orders.sql') });
   const started = deferred();
-  h.session.execute = async (_sql, signal, sink) => {
+  h.session.execute = async (_sql, signal, sink, submitted) => {
+    submitted();
     sink.onColumns(['id']);
     await sink.onRow({ id: 1 });
     started.resolve();
@@ -626,7 +723,8 @@ test('successful direct-export feedback references the completed file and no SQL
 test('failure feedback keeps partial counts and lost-session state without claiming an output file', async (t) => {
   const directory = exportDirectory(t);
   const h = harness('-- @connection: Spark数仓\n-- @output: orders.tsv\nSELECT 1;', { sourceFile: path.join(directory, 'orders.sql') });
-  h.session.execute = async (_sql, _signal, sink) => {
+  h.session.execute = async (_sql, _signal, sink, submitted) => {
+    submitted();
     sink.onColumns(['id']);
     await sink.onRow({ id: 1 });
     h.session.broken = true;
@@ -688,7 +786,8 @@ test('plan feedback shares source and parameters but references complete plan te
 
 test('DML without result sets only notifies, while zero-row SELECT keeps an empty result panel', async () => {
   const h = harness('-- @connection: MySQL业务库\nINSERT INTO orders VALUES (1);');
-  h.profileSessions.get('mysql').execute = async (_sql, _signal, sink) => {
+  h.profileSessions.get('mysql').execute = async (_sql, _signal, sink, submitted) => {
+    submitted();
     sink.onAffectedRows(4);
     return { hasResultSet: false, rowsRead: 0, affectedRows: 4 };
   };
@@ -714,7 +813,10 @@ test('DML without result sets only notifies, while zero-row SELECT keeps an empt
 
 test('failed writes open the error panel with the statement name and duration and retain feedback', async () => {
   const h = harness('-- @connection: MySQL业务库\n-- @name: 清理当天\nDELETE FROM target;');
-  h.profileSessions.get('mysql').execute = async () => { throw Object.assign(new Error('syntax error'), { code: 'ER_PARSE_ERROR' }); };
+  h.profileSessions.get('mysql').execute = async (_sql, _signal, _sink, submitted) => {
+    submitted();
+    throw Object.assign(new Error('syntax error'), { code: 'ER_PARSE_ERROR' });
+  };
   await h.run();
   assert.equal(h.calls.results.length, 0);
   assert.equal(h.calls.errors.length, 1);
@@ -731,7 +833,7 @@ test('long query errors open the output panel without truncating the diagnostic 
   });
   const diagnostic = `org.apache.spark.SparkException: Job aborted due to stage failure\n${'  at org.apache.spark.scheduler.Stage.execute(Stage.scala:1)\n'.repeat(180)}`;
   h.profiles[0].database = 'analytics';
-  h.session.execute = async () => { throw new Error(diagnostic); };
+  h.session.execute = async (_sql, _signal, _sink, submitted) => { submitted(); throw new Error(diagnostic); };
   await h.run();
   assert.equal(h.calls.errors.length, 1);
   assert.ok(h.calls.errors[0].message.length > 2000);
@@ -753,7 +855,8 @@ test('cancelled submitted statements without result metadata need review, while 
   for (const knownQuery of [false, true]) {
     const h = harness(`-- @connection: Spark数仓\n${knownQuery ? 'SELECT 1;' : 'INSERT INTO target VALUES (1);'}`);
     const started = deferred();
-    h.session.execute = async (_statement, signal, sink) => {
+    h.session.execute = async (_statement, signal, sink, submitted) => {
+      submitted();
       if (knownQuery) sink.onColumns(['x']);
       started.resolve();
       await new Promise((resolve) => signal.onRequest(resolve));
@@ -855,7 +958,8 @@ test('batch lock spans parameter generation and cancellation prevents any SQL su
 test('batch connection loss after DELETE stops INSERT, never reconnects and reports indeterminate writes', async () => {
   const h = harness(batchSql, batchOptions);
   const mysql = h.profileSessions.get('mysql');
-  mysql.execute = async (statement) => {
+  mysql.execute = async (statement, _signal, _sink, submitted) => {
+    submitted();
     h.calls.executed.push(statement);
     mysql.broken = true;
     throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
@@ -870,11 +974,25 @@ test('batch connection loss after DELETE stops INSERT, never reconnects and repo
   assert.ok(h.calls.notices.some((text) => text.includes('第 1 批「回填」') && text.includes('需核对')));
 });
 
+test('a failed preflight on a clean session stops the batch before any SQL or reconnection', async () => {
+  const h = harness(batchSql, batchOptions);
+  await h.seed();
+  failBeforeSend(h.session);
+  await h.runBatch();
+  assert.deepEqual(h.calls.opened, []);
+  assert.deepEqual(h.calls.closed, ['spark']);
+  assert.deepEqual(h.calls.executed, []);
+  assert.equal(h.calls.feedback.value.status, 'failed');
+  assert.equal(h.calls.feedback.value.submitted, false);
+  assert.ok(h.calls.feedback.value.batch.records.every((record) => !record.submitted && !record.needsReview));
+});
+
 test('closing a batch file cancels, awaits current cleanup and does not execute later steps', async () => {
   const h = harness(batchSql, batchOptions);
   const started = deferred();
   let cleaned = false;
-  h.session.execute = async (statement, signal) => {
+  h.session.execute = async (statement, signal, _sink, submitted) => {
+    submitted();
     h.calls.executed.push(statement);
     started.resolve();
     await new Promise((resolve) => signal.onRequest(resolve));
@@ -896,7 +1014,8 @@ test('closing a batch file cancels, awaits current cleanup and does not execute 
 
 test('batch session loss during acknowledged completion stops before switching to another connection', async () => {
   const h = harness(batchSql, batchOptions);
-  h.session.execute = async (statement) => {
+  h.session.execute = async (statement, _signal, _sink, submitted) => {
+    submitted();
     h.calls.executed.push(statement);
     h.session.broken = true;
     return { hasResultSet: false, rowsRead: 0, affectedRows: 0 };
@@ -969,7 +1088,8 @@ test('batch cancellation keeps reporting cleanup until the driver finishes and t
   const started = deferred();
   const cancellation = deferred();
   const cleanup = deferred();
-  h.session.execute = async (_sql, signal) => {
+  h.session.execute = async (_sql, signal, _sink, submitted) => {
+    submitted();
     started.resolve();
     await new Promise((resolve) => signal.onRequest(resolve));
     cancellation.resolve();
@@ -1010,7 +1130,8 @@ async function encryptionKeys() {
 }
 
 function protectedRows(h, rows, columns = ['id']) {
-  h.session.execute = async (sql, _signal, sink) => {
+  h.session.execute = async (sql, _signal, sink, submitted) => {
+    submitted();
     h.calls.executed.push(sql); sink.onColumns(columns);
     for (const row of rows) await sink.onRow(row);
     return { hasResultSet: true, rowsRead: rows.length, affectedRows: null };
@@ -1054,7 +1175,10 @@ test('protected error reference keeps parameter ciphertext and the unsaved SQL t
   const token = encryptValue('private-id-001', 'user', key);
   const h = harness(`-- @connection: Spark数仓\n-- @encrypt: {"id":"user"}\n-- @param: id = ${token}\nSELECT * FROM t WHERE id='${'${id}'}';`, { keys });
   h.editor.document.uri.scheme = 'untitled';
-  h.session.execute = async () => { throw new Error('query failed for private-id-001'); };
+  h.session.execute = async (_sql, _signal, _sink, submitted) => {
+    submitted();
+    throw new Error('query failed for private-id-001');
+  };
   await h.run();
   await new Promise(setImmediate);
   assert.equal(h.calls.errors.length, 1);
@@ -1071,7 +1195,8 @@ test('direct encrypted exports project each streamed row even when global mode c
   setDataMode('encrypted'); t.after(() => setDataMode('encrypted'));
   const h = harness('-- @connection: Spark数仓\n-- @encrypt: {"id":"user"}\n-- @output: protected.tsv\nSELECT id FROM t;',
     { keys, sourceFile: path.join(directory, 'source.sql') });
-  h.session.execute = async (sql, _signal, sink) => {
+  h.session.execute = async (sql, _signal, sink, submitted) => {
+    submitted();
     h.calls.executed.push(sql); sink.onColumns(['id']);
     await sink.onRow({ id: 'private-a' }); setDataMode('plain'); await sink.onRow({ id: 'private-b' });
     return { hasResultSet: true, rowsRead: 2, affectedRows: null };

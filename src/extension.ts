@@ -66,6 +66,7 @@ import {
   isQueryCancelled,
   neverCancelled,
   type CancelSignal,
+  type RowSink,
   type QuerySession,
   type StopReason,
 } from './querySession';
@@ -1226,9 +1227,9 @@ async function runForExport(
       onAffectedRows: () => undefined,
       onRow: (row) => { if (feedback) feedback.value.rowsRead = (feedback.value.rowsRead ?? 0) + 1; return writer.write(row); },
     }, projection, rerun.parameters ?? {});
-    const session = rerun.state.sessions.startStatement(operation, entry);
-    if (feedback) feedback.value.submitted = true;
-    await session.execute(rerun.sql, signal, protectedRows.sink);
+    await rerun.state.sessions.execute(operation, entry, rerun.sql, signal, protectedRows.sink, () => {
+      if (feedback) feedback.value.submitted = true;
+    });
     protectedRows.check();
     if (token.isCancellationRequested) {
       throw new QueryCancelledError('导出已取消。');
@@ -2071,16 +2072,16 @@ async function runBatch(
               }
               record.sessionState = 'retained';
               if (signal.requested) throw new QueryCancelledError();
-              const session = state.sessions.startStatement(operation, entry);
               batchProgress.setPhase('executing');
-              record.submitted = true;
-              details.submitted = true;
-              return await session.execute(sql, signal, {
+              return await state.sessions.execute(operation, entry, sql, signal, {
                 // MySQL announces columns from an event callback. Rejecting
                 // there would throw outside the async execution promise.
                 onColumns: () => undefined,
                 onRow: () => { throw new Error('分批步骤返回了结果行，任务已停止；请使用普通查询查看结果。'); },
                 onAffectedRows: () => undefined,
+              }, () => {
+                record.submitted = true;
+                details.submitted = true;
               });
             } finally {
               if (entry) {
@@ -2320,26 +2321,29 @@ async function executeQuery(
             await fileWriter.begin();
           }
           progress.report({ message: '准备当前文件的数据源会话…' });
-          entry = await connectionSession.sessions.open(operation, profile.id, async () => {
+          const openSession = async () => {
             const current = manager.getProfiles().find((item) => item.id === profile.id);
             if (!current || !sameConnectionTarget(profile, current) || profile.hiveAuth !== current.hiveAuth) {
               throw new Error('连接配置已变化，请重新执行。');
             }
             return manager.open(profile, configuredQueryIdleTimeoutMs(), cancelSource.token);
-          });
-          if (details) details.sessionState = 'retained';
-          if (operation.cancelled || token.isCancellationRequested) throw new QueryCancelledError();
+          };
+          const executeStatement = (sql: string, sink: RowSink, message: string) =>
+            connectionSession.sessions.runQuery(operation, profile.id, openSession, (current) => {
+              entry = current;
+              if (details) details.sessionState = 'retained';
+              if (operation.cancelled || token.isCancellationRequested) throw new QueryCancelledError();
+              progress.report({ message });
+              return connectionSession.sessions.execute(operation, current, sql, signal, sink, () => {
+                if (details) details.submitted = true;
+              });
+            }, () => progress.report({ message: '原会话已断开，正在重新连接…' }));
           if (explainSql !== undefined) {
             // Plans are text, often many rows long. Never apply the result
             // display/read cap or append a LIMIT to this request.
             const collector = createRowCollector(Number.MAX_SAFE_INTEGER);
-            progress.report({ message: '正在获取完整执行计划…' });
-            const session = connectionSession.sessions.startStatement(operation, entry);
-            if (details) {
-              details.submitted = true;
-              details.explainKind = explainSql.split('\n')[0];
-            }
-            await session.execute(explainSql, signal, collector);
+            if (details) details.explainKind = explainSql.split('\n')[0];
+            await executeStatement(explainSql, collector, '正在获取完整执行计划…');
             if (signal.requested || operation.cancelled) return;
             const result = collector.toView();
             const plan = planText(result.columns, result.rows);
@@ -2368,15 +2372,13 @@ async function executeQuery(
           if (fileWriter) {
             const writer = fileWriter;
             let noResultSet = false;
-            progress.report({ message: '正在执行并读取完整结果…' });
-            const session = connectionSession.sessions.startStatement(operation, entry);
-            if (details) { details.submitted = true; details.rowsRead = 0; details.totalRows = null; details.readComplete = false; }
+            if (details) { details.rowsRead = 0; details.totalRows = null; details.readComplete = false; }
             const protectedRows = protectSink({
               onColumns: (columns) => writer.onColumns(columns),
               onRow: (row) => { if (details) details.rowsRead = (details.rowsRead ?? 0) + 1; return writer.write(row); },
               onAffectedRows: () => { noResultSet = true; },
             }, protection, prepared.used);
-            await session.execute(statement, signal, protectedRows.sink);
+            await executeStatement(statement, protectedRows.sink, '正在执行并读取完整结果…');
             protectedRows.check();
             throwIfCancelled(cancelSource.token);
             if (details) { details.readComplete = true; details.totalRows = details.rowsRead ?? 0; }
@@ -2433,10 +2435,7 @@ async function executeQuery(
             },
           }, protection, prepared.used, false);
 
-          progress.report({ message: '正在执行…' });
-          const session = connectionSession.sessions.startStatement(operation, entry);
-          if (details) details.submitted = true;
-          const summary = await session.execute(executedSql, signal, protectedRows.sink);
+          const summary = await executeStatement(executedSql, protectedRows.sink, '正在执行…');
           protectedRows.check();
           if (details) details.hasResultSet = summary.hasResultSet;
           // Only a user cancel abandons the result here. A limit stop returns
@@ -2508,7 +2507,7 @@ async function executeQuery(
             // injected one: an export that has to run the query again wants every
             // row, so it must not inherit this run's cap.
             origin: { state: connectionSession, documentKey, onStateChanged },
-            rerun: { state: connectionSession, documentKey, onStateChanged, snapshot: connectionSession.sessions.snapshot(entry), sql: statement,
+            rerun: entry && { state: connectionSession, documentKey, onStateChanged, snapshot: connectionSession.sessions.snapshot(entry), sql: statement,
               protection, parameters: prepared.used },
           });
         } catch (error) {

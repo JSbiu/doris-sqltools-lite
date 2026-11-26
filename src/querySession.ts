@@ -1,4 +1,5 @@
 import type { Row } from './queryResults';
+import { createIdleGuard } from './idleGuard';
 
 // Driver-agnostic surface the extension talks to. Both the MySQL/Doris driver
 // (mysql2) and the Spark Thrift driver (hive-driver) implement this, so
@@ -50,12 +51,55 @@ export interface CancelSignal {
 }
 
 export interface QuerySession {
-  execute(sql: string, signal: CancelSignal, sink: RowSink): Promise<QuerySummary>;
+  execute(sql: string, signal: CancelSignal, sink: RowSink, onSubmitted?: () => void): Promise<QuerySummary>;
   // Set once the underlying connection had to be torn down -- a cancel the
   // server would not honour, or a socket-level failure. The caller must drop
   // the session instead of reusing it.
   readonly broken: boolean;
   close(): Promise<void>;
+}
+
+export class SessionUnavailableError extends Error {
+  public constructor(cause?: unknown) {
+    const detail = cause instanceof Error ? ` ${cause.message}` : '';
+    super(`会话已失效，本次 SQL 尚未发送。${detail}`, { cause });
+    this.name = 'SessionUnavailableError';
+  }
+}
+
+export const SESSION_PROBE_IDLE_MS = 60_000;
+export const TCP_KEEPALIVE_DELAY_MS = 30_000;
+
+export async function probeSession(
+  signal: CancelSignal, probe: () => Promise<unknown>, retire: () => void,
+): Promise<void> {
+  if (signal.requested) throw new QueryCancelledError();
+  const guard = createIdleGuard(4_000, retire);
+  let cancel!: () => void;
+  const cancelled = new Promise<void>((resolve) => { cancel = resolve; });
+  const subscription = signal.onRequest(cancel);
+  if (signal.requested) {
+    subscription.dispose();
+    throw new QueryCancelledError();
+  }
+  try {
+    guard.noteActivity();
+    await Promise.race([
+      probe(),
+      guard.whenExpired.then(() => { throw new Error('会话探活在 4 秒内未收到响应。'); }),
+      cancelled.then(() => { throw new QueryCancelledError(); }),
+    ]);
+  } catch (error) {
+    if (error instanceof QueryCancelledError && !guard.expired && signal.requested) {
+      retire();
+      throw error;
+    }
+    retire();
+    throw new SessionUnavailableError(error);
+  } finally {
+    guard.dispose();
+    subscription.dispose();
+  }
 }
 
 // Raised when a statement was interrupted, so callers can report "已取消"

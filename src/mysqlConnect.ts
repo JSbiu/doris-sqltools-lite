@@ -1,6 +1,7 @@
 import mysql from 'mysql2/promise';
 import { readFile } from 'node:fs/promises';
 import { redactErrorMessage, type ConnectionProfile } from './connectionSecurity';
+import { TCP_KEEPALIVE_DELAY_MS } from './querySession';
 
 // The single place a MySQL/Doris socket is opened. Shared by the session
 // adapter, the cancel control connection and the connection form's "测试连接",
@@ -52,6 +53,8 @@ export async function createMysqlConnection(
       database: options.omitDatabase ? undefined : profile.database || undefined,
       ssl: buildMysqlTlsOptions(profile, ca),
       connectTimeout: 10_000,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: TCP_KEEPALIVE_DELAY_MS,
       multipleStatements: false,
       dateStrings: true,
       supportBigNumbers: true,
