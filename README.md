@@ -2,7 +2,7 @@
 
 面向 VS Code 的 MySQL、Apache Doris 与 Spark Thrift SQL 工作台。文件中的 SQL 直接执行，结果、执行计划和执行错误进入同一个输出面板；复制只分“原始内容”和“带上下文”，导出只负责完整产物。
 
-当前发布版本 `1.0.2`。
+当前发布版本 `1.0.3`。
 
 ## 核心能力
 
@@ -52,7 +52,7 @@ VS Code 最低版本：`1.90.0`。
 pnpm install --frozen-lockfile
 pnpm test
 pnpm run package
-code --install-extension .\doris-sqltools-lite-1.0.2.vsix --force
+code --install-extension .\doris-sqltools-lite-1.0.3.vsix --force
 ```
 
 安装后执行 `Developer: Reload Window`。用以下命令核对版本：
@@ -180,7 +180,7 @@ SELECT * FROM orders WHERE dt = '2026-10-30';
 | `dorisSqlLite.maxResultRows` | `1000` | 面板保留和复制使用的最大行数 |
 | `dorisSqlLite.exportDirectory` | `""` | TSV 默认目录；空值表示每次选择 |
 | `dorisSqlLite.exportChunkRows` | `5000` | 导出时每批写入行数 |
-| `dorisSqlLite.escapeSpreadsheetFormulas` | `true` | 转义电子表格公式形状的单元格 |
+| `dorisSqlLite.escapeSpreadsheetFormulas` | `false` | 复制和导出 TSV 时默认保留原值。要在电子表格中打开或粘贴时可开启公式转义 |
 | `dorisSqlLite.sqlParameters` | `true` | 启用 `${name}` 参数替换 |
 | `dorisSqlLite.readRowLimit` | `0` | 读取停止上限；`0` 跟随预览上限，`-1` 读取完整结果 |
 | `dorisSqlLite.queryIdleTimeoutMs` | `300000` | Spark Thrift 提交、单次状态查询和结果拉取的超时，以及 MySQL/Doris 结果开始返回后的空闲超时。`0` 关闭此超时 |

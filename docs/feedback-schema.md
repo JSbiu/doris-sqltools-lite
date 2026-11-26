@@ -104,7 +104,7 @@
 ```json
 {
   "schemaVersion": 1,
-  "extensionVersion": "1.0.2",
+  "extensionVersion": "1.0.3",
   "name": "订单明细",
   "connectionName": "分析 Doris",
   "databaseType": "Doris",
