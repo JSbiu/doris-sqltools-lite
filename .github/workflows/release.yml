@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       publish_marketplaces:
-        description: 'Publish to VS Code Marketplace & Open VSX (requires secrets)'
+        description: 'Publish to VS Code Marketplace & Open VSX (requires VSCE_PAT / OVSX_PAT secrets)'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -46,9 +46,11 @@ jobs:
           pnpm run package
           VERSION=$(node -p "require('./package.json').version")
           NAME=$(node -p "require('./package.json').name")
+          PUBLISHER=$(node -p "require('./package.json').publisher")
           VSIX="${NAME}-${VERSION}.vsix"
           sha256sum "$VSIX" > "${VSIX}.sha256"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publisher=$PUBLISHER" >> "$GITHUB_OUTPUT"
           echo "vsix=$VSIX" >> "$GITHUB_OUTPUT"
 
       - name: Verify tag matches package.json version
@@ -70,17 +72,24 @@ jobs:
           generate_release_notes: true
 
       - name: Publish to VS Code Marketplace
-        if: >-
-          (startsWith(github.ref, 'refs/tags/v') || inputs.publish_marketplaces == true) &&
-          env.VSCE_PAT != ''
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_marketplaces == true
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: pnpm exec vsce publish --packagePath "${{ steps.pkg.outputs.vsix }}"
+        run: |
+          if [ -z "$VSCE_PAT" ]; then
+            echo "::warning::VSCE_PAT secret is not configured; skipping VS Code Marketplace publish."
+            exit 0
+          fi
+          pnpm exec vsce publish --packagePath "${{ steps.pkg.outputs.vsix }}"
 
       - name: Publish to Open VSX
-        if: >-
-          (startsWith(github.ref, 'refs/tags/v') || inputs.publish_marketplaces == true) &&
-          env.OVSX_PAT != ''
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_marketplaces == true
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: npx --yes ovsx publish "${{ steps.pkg.outputs.vsix }}" -p "$OVSX_PAT"
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "::warning::OVSX_PAT secret is not configured; skipping Open VSX publish."
+            exit 0
+          fi
+          npx --yes ovsx create-namespace "${{ steps.pkg.outputs.publisher }}" -p "$OVSX_PAT" || true
+          npx --yes ovsx publish "${{ steps.pkg.outputs.vsix }}" -p "$OVSX_PAT"
