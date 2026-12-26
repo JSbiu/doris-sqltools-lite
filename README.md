@@ -1,10 +1,83 @@
 # Doris SQLTools Lite
 
-面向 VS Code 的 MySQL、Apache Doris 与 Spark Thrift SQL 工作台。文件中的 SQL 直接执行，结果、执行计划和执行错误进入同一个输出面板；复制只分“原始内容”和“带上下文”，导出只负责完整产物。
+A lightweight, file-first SQL workbench for **MySQL**, **Apache Doris**, and **Spark Thrift (HiveServer2)** in VS Code. Execute SQL directly from `.sql` files, inspect results, `EXPLAIN` plans, and full errors in one unified output panel, copy AI-ready context or raw TSV, and stream full result exports locally.
 
-当前发布版本 `1.0.4`。
+面向 VS Code 的 **MySQL**、**Apache Doris** 与 **Spark Thrift** 轻量 SQL 工作台。文件中的 SQL 直接执行，结果、执行计划和完整错误收敛到同一个输出面板；复制只分“原始内容”和“带上下文引用”，导出只负责完整产物。
 
-## 核心能力
+- **Current Release / 当前版本**: `1.1.0` (`jsbiu.doris-sqltools-lite`)
+- **Minimum VS Code / 最低版本**: `1.90.0` · **License**: MIT · **Self-contained bundle** (no external SQLTools or system npm required)
+- [English Overview](#english-overview) · [Screenshots](#screenshots) · [中文说明](#中文说明)
+
+---
+
+## English Overview
+
+### Key Features
+
+- **Cursor-level execution**: Press `Ctrl+Enter` to run the SQL statement under the cursor, or `Ctrl+Alt+Enter` to inspect its execution plan (`EXPLAIN` / `EXPLAIN VERBOSE` / `EXPLAIN FORMATTED`).
+- **Unified output panel**: Results, execution plans, and full error diagnostics share one panel with on-demand tabs and two actions (**Copy** and **Export**). Sorting and filtering stay strictly view-only without mutating exported data.
+- **File-first SQL directives**: Declare `-- @default-connection:`, `-- @connection:`, `-- @default-param:`, `-- @name:`, `-- @copy: extra|origin`, `-- @output:`, and `-- @encrypt:` right inside your `.sql` file.
+- **AI-friendly context copy**: `@copy: extra` produces structured metadata + file/line references (supports **T3 Code**, **Codex**, and standard **Markdown `file://`** formats) without bloating prompts with full SQL text; `@copy: origin` copies raw TSV or plan text.
+- **Streaming full TSV export**: Export large results directly to disk via `@output` or the panel Export button with atomic temp-file publication and cancellation safety.
+- **Local-first security**: Passwords and field-protection keys stay in VS Code `SecretStorage`; connection metadata uses `machine`-scoped user settings; TLS verification is enabled by default with custom PEM CA support.
+
+### Supported Engines
+
+| Engine | Protocol | Auth & Transport |
+| --- | --- | --- |
+| **MySQL** | MySQL protocol | Password, TLS, custom PEM CA |
+| **Apache Doris** | MySQL protocol (FE `9030`) | Password, TLS, custom PEM CA |
+| **Spark Thrift** | HiveServer2 Thrift (`10000`) | `SASL/PLAIN`, `NOSASL`, binary transport |
+
+### Installation
+
+- **VS Code Marketplace**: Search **`Doris SQLTools Lite`** (`jsbiu.doris-sqltools-lite`) in Extensions, or run:
+  ```bash
+  code --install-extension jsbiu.doris-sqltools-lite
+  ```
+- **Open VSX** (Cursor / Windsurf / VSCodium / Trae): Search `jsbiu.doris-sqltools-lite` in the Extensions panel.
+- **GitHub Releases (VSIX)**: Download `doris-sqltools-lite-1.1.0.vsix` from [Releases](https://github.com/JSbiu/doris-sqltools-lite/releases) and install via `code --install-extension doris-sqltools-lite-1.1.0.vsix`.
+
+### Quick Start
+
+1. Open **Doris SQLTools Lite** in the Activity Bar and create a connection (supports pasting `mysql://`, `jdbc:mysql://`, `jdbc:hive2://`, or `mysql -h ...` commands for quick import).
+2. Create or open a `.sql` file and declare your default connection at the top:
+
+```sql
+-- @default-connection: Analytics Doris
+-- @default-param: biz_date = 2026-10-30
+-- @copy: extra
+
+-- @name: Daily Orders
+SELECT dt, COUNT(*) AS order_count
+FROM orders
+WHERE dt = '${biz_date}'
+GROUP BY dt;
+```
+
+3. Place the cursor on the query and press `Ctrl+Enter` (Run) or `Ctrl+Alt+Enter` (Explain).
+
+---
+
+## Screenshots
+
+### Unified Output Panel (Results & Execution Plan)
+
+![Unified Results Panel](media/screenshots/output-results.png)
+
+![Execution Plan Tab](media/screenshots/output-plan.png)
+
+### Connection Manager (Quick Import & TLS)
+
+![Connection Form](media/screenshots/connection-form.png)
+
+---
+
+## 中文说明
+
+当前发布版本 `1.1.0`（扩展 ID：`jsbiu.doris-sqltools-lite`）。
+
+### 核心能力
 
 - 光标级执行：`Ctrl+Enter` 执行光标所在或最近一条 SQL。
 - 统一输出：结果、计划和错误共用同一个面板、三个按需出现的 Tab、两个动作：复制、导出。
@@ -17,7 +90,7 @@
 - 字段保护：`@encrypt` 声明的结果字段按当前输出模式处理；不再设置全局模式入口。
 - 顺序批次：作为高级命令保留，不进入日常右键菜单和输出面板。
 
-## 文档导航
+### 文档导航
 
 | 文档 | 内容 |
 | --- | --- |
@@ -33,36 +106,26 @@
 | [历史与设计记录](docs/history.md) | 旧版实现背景、实测和设计沿革 |
 | [Skill](https://github.com/JSbiu/doris-sqltools-lite/blob/main/skills/doris-sqltools-lite/SKILL.md) | 使用本扩展编写 SQL 时的 AI 操作约定 |
 
-## 支持范围
+### 安装
 
-| 数据源 | 协议 | 认证与传输 |
-| --- | --- | --- |
-| MySQL | MySQL protocol | 密码、TLS、私有 PEM CA |
-| Apache Doris | MySQL protocol | 密码、TLS、私有 PEM CA |
-| Spark Thrift | HiveServer2 Thrift | SASL/PLAIN、NOSASL、binary transport |
+推荐直接从扩展商店安装：
 
-VS Code 最低版本：`1.90.0`。
+- **VS Code Marketplace**：搜索 `Doris SQLTools Lite`（`jsbiu.doris-sqltools-lite`），或执行 `code --install-extension jsbiu.doris-sqltools-lite`。
+- **Open VSX（Cursor / Windsurf / VSCodium 等）**：搜索 `jsbiu.doris-sqltools-lite`。
+- **GitHub Releases**：下载对应版本的 `.vsix` 离线安装。
 
-扩展运行时由单个 bundle 提供，安装后不依赖本机 npm、独立 SQLTools 或其他数据库扩展。
+从源码构建并本地安装：
 
-## 安装
-
-从仓库构建并安装：
-
-```powershell
+```bash
 pnpm install --frozen-lockfile
 pnpm test
 pnpm run package
-code --install-extension .\doris-sqltools-lite-1.0.4.vsix --force
+code --install-extension ./doris-sqltools-lite-1.1.0.vsix --force
 ```
 
-安装后执行 `Developer: Reload Window`。用以下命令核对版本：
+> 从旧本地版 `local.doris-sqltools-lite` 切换到商店版 `jsbiu.doris-sqltools-lite` 时，既有连接列表与设置会自动沿用；由于 SecretStorage 随扩展 ID 隔离，首次连接需重新输入密码，如使用字段加密请先从旧版导出密钥再于新版导入。
 
-```powershell
-code --list-extensions --show-versions
-```
-
-## 快速开始
+### 快速开始
 
 1. 在活动栏打开 **Doris SQLTools Lite**。
 2. 在“连接”视图执行 **添加连接**。

@@ -70,7 +70,8 @@ test('frozen 1.0 command and setting contracts remain intact', () => {
 
 test('frozen extension and transport contracts remain intact', () => {
   assert.equal(manifest.name, 'doris-sqltools-lite');
-  assert.equal(manifest.publisher, 'local');
+  assert.equal(manifest.publisher, 'jsbiu');
+  assert.equal(manifest.icon, 'media/icon.png');
   assert.equal(manifest.main, './dist/extension.js');
   assert.equal(manifest.engines.vscode, '^1.90.0');
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, 'limited');

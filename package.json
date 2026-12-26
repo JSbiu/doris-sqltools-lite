@@ -1,14 +1,24 @@
 {
   "name": "doris-sqltools-lite",
   "displayName": "Doris SQLTools Lite",
-  "description": "在 VS Code 中执行 MySQL、Apache Doris 与 Spark Thrift SQL，在统一输出面板查看结果、执行计划和完整错误，复制 AI 引用或原始内容，并流式导出完整结果。",
-  "version": "1.0.4",
-  "publisher": "local",
+  "description": "Lightweight SQL workbench for MySQL, Apache Doris & Spark Thrift in VS Code — unified output panel, AI-ready copy, streaming TSV export. 面向 MySQL/Doris/Spark Thrift 的轻量 SQL 工作台。",
+  "version": "1.1.0",
+  "publisher": "jsbiu",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0F172A",
+    "theme": "dark"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/JSbiu/doris-sqltools-lite.git"
   },
+  "homepage": "https://github.com/JSbiu/doris-sqltools-lite#readme",
+  "bugs": {
+    "url": "https://github.com/JSbiu/doris-sqltools-lite/issues"
+  },
+  "qna": "marketplace",
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -23,7 +33,15 @@
     }
   },
   "categories": [
+    "Data Science",
     "Other"
+  ],
+  "keywords": [
+    "doris",
+    "apache doris",
+    "spark thrift",
+    "mysql",
+    "hiveserver2"
   ],
   "activationEvents": [
     "onLanguage:sql"

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
 
-const EXTENSION_ID = 'local.doris-sqltools-lite';
+const EXTENSION_ID = 'jsbiu.doris-sqltools-lite';
 const CONNECTION_FORM_VIEW_TYPE = 'dorisSqlLiteConnectionForm';
 const LEGACY_WEBVIEW_VIEW_TYPE_PREFIX = 'mainThreadWebview-';
 const UI_TIMEOUT_MS = 5_000;

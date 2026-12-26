@@ -754,7 +754,7 @@ test('existing result copies follow live referenceFormat settings', async () => 
   for (const [format, expected] of [
     [undefined, `\`${target}:${range}\``],
     ['codex', `【${target}†${citationRange}】`],
-    ['markdown', `[queries.sql:${range}](file:///${target}#${citationRange})`],
+    ['markdown', `[queries.sql:${range}](${target.startsWith('/') ? `file://${target}` : `file:///${target}`}#${citationRange})`],
   ]) {
     h.options.settings.referenceFormat = format;
     await panel.copyResult();

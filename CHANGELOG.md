@@ -2,6 +2,24 @@
 
 本项目从 `0.9.0` 起按可追溯的功能阶段记录。发布日期使用本地日期。
 
+## [1.1.0] - 2026-12-26
+
+### 公开发布与分发
+
+- 正式面向公众发布到 GitHub Releases、VS Code Marketplace 与 Open VSX，扩展 ID 更新为 `jsbiu.doris-sqltools-lite`。
+- 补齐商店元数据（256×256 PNG 扩展图标、分类、关键词、深色商店横幅、仓库与问题反馈入口）及真实深色界面预览截图。
+- `README.md` 升级为中英双语说明，补充商店安装、Open VSX 安装与 `local` 过渡迁移指引。
+- 新增 `.github/workflows/release.yml`，支持推送 `v*` 标签或手动触发自动执行校验、打包与三端发布。
+
+### 修复
+
+- 修复非 Windows 平台上 `tests/query-workflow.test.js` 校验 Markdown `file://` 路径引用时多拼接斜杠的问题。
+
+### 从 `local.doris-sqltools-lite` 迁移提示
+
+- 连接配置（`dorisSqlLite.connections`）与通用设置保持不变，无需重新填写主机、端口和库名。
+- 因 VS Code `SecretStorage` 命名空间与扩展 ID 绑定，切换到商店版后首次连接需重新输入一次密码；如使用过字段保护密钥，请先在旧版导出密钥文件，再于新版执行导入。
+
 ## [1.0.4] - 2026-11-26
 
 ### 改进

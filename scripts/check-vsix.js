@@ -251,8 +251,12 @@ function validateVsixEntries(entries, expectedManifest, ignorePatterns = []) {
     ['dist/extension.js', 'runtime bundle'],
     ['readme.md', 'README'],
     ['license.txt', 'LICENSE'],
-    ['media/icon.svg', 'icon'],
+    ['media/icon.svg', 'activity bar icon'],
   ];
+  const marketplaceIcon = packageField(expectedManifest, 'icon');
+  if (marketplaceIcon) {
+    requiredFiles.push([normalizeZipPath(marketplaceIcon), 'marketplace icon']);
+  }
   for (const [name, label] of requiredFiles) {
     const found = findCaseInsensitive(relative, name);
     if (!found) {
